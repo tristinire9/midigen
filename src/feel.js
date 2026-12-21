@@ -2,6 +2,7 @@
 //
 // PIANO: 1,276 performances in MAESTRO v3 (concert pianists on Disklaviers).
 // DRUMS: the 4/4 beats in the Groove MIDI Dataset v1 (drummers playing to a click).
+// FADES: solo string, wind and brass players in URMP. STRUM: guitarists in GuitarSet.
 // These are averages and spreads taken from the recordings; no recorded notes are
 // copied. docs/feel.md lists what was measured and how.
 
@@ -61,6 +62,21 @@ export const DRUMS = {
   },
 };
 export const DRUM_FAMILY = { ballad: 'pop', pop: 'pop', rock: 'rock', house: 'pop', hiphop: 'hiphop', funk: 'funk', bossa: 'latin', reggae: 'funk', jazz: 'jazz' };
+
+// Loudness in decibels across a held note, against its loudest stretch, in ten steps.
+// joined: into another note. last: before a rest. phrase: note by note between rests.
+// Brass players showed no common shape on joined notes, so those stay level.
+// join: ms of gap still meant as a slur. breath: seconds before one is needed.
+export const FADES = {
+  strings: { joined: [-2, -1.8, -0.8, -0.6, -0.8, -1.4, -2.2, -2.5, -2.1, -1.5], last: [-1.4, -0.8, -0.5, -0.2, -0.1, -0.7, -2, -2.8, -4.4, -6.7], phrase: [-1.6, 0, 0.5, 0.5, 0.2, 1.1, -4.1], join: 100 },
+  wind: { joined: [-1.7, -0.9, -0.5, -0.7, -0.9, -1, -1.1, -1.2, -0.8, -0.5], last: [-0.5, -0.1, -0.1, -0.4, -0.5, -1.2, -1.8, -3.2, -4.2, -5], phrase: [-0.1, 0.5, 0.4, 0.8, 0.3, 0, -2.6], join: 80, breath: 13 },
+  brass: { joined: [-0.2, 0, 0, 0, 0, 0, 0, 0, -0.2, -0.4], last: [0.4, -0.2, -0.3, -0.3, -0.6, -1, -1.3, -1.9, -3.1, -6], phrase: [0, 0.3, 0, 0.4, 0.5, 0, -1.5], join: 40, breath: 8.5 },
+  // Not measured: a slow bloom for pads, and for organ only the foot leaning on the swell pedal
+  pad: { joined: [-3, -1.6, -0.6, 0, 0, 0, -0.4, -0.9, -1.4, -2], last: [-3, -1.6, -0.6, 0, 0, -0.4, -1.2, -2.4, -4, -6], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1.5] },
+  organ: { joined: [0, 0], last: [0, 0], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1] },
+};
+// ms from string to string, and how much that varies from one strum to the next (as a log)
+export const STRUM = { perString: 7.6, spread: 0.45 };
 
 /** A bell-curve random number: usually near 0, rarely past 2. */
 export const gauss = (rand) => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());

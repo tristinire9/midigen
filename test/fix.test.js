@@ -21,7 +21,7 @@ test('files survive being read and written back', () => {
     const r = generate(starterSong(id));
     const f = readMidi(toMidi(r));
     f.parts.forEach((p, i) => { assert.equal(p.notes.length, r.parts[i].notes.length); assert.equal(p.channel, r.parts[i].channel); });
-    const again = readMidi(rewriteMidi(f, f.parts[0], { notes: f.parts[0].notes, cc: null }));
+    const again = readMidi(rewriteMidi(f, new Map([[f.parts[0], { notes: f.parts[0].notes, cc: null }]])));
     const flat = (x) => x.parts.map((p) => [p.name, p.program, p.cc, [...p.notes].sort((a, b) => a.t - b.t || a.p - b.p)]);
     assert.deepEqual(flat(again), flat(f));
     assert.deepEqual([again.tempos, again.meter, again.length], [f.tempos, f.meter, f.length]);

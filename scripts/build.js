@@ -7,7 +7,7 @@ const src = (f) => readFile(new URL(`../src/${f}`, import.meta.url), 'utf8');
 
 export async function build() {
   // In import order. Each file keeps its own scope, so names can't clash.
-  const files = ['theory', 'presets', 'feel', 'engine', 'midi', 'read', 'fix', 'zip', 'audio', 'ui', 'fixpage', 'app'];
+  const files = ['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'zip', 'audio', 'ui', 'fixpage', 'app'];
   const parts = await Promise.all(files.map(async (f) => {
     const code = await src(`${f}.js`);
     const names = [...code.matchAll(/^export (?:const|let|(?:async )?function) ([\w$]+)/gm)].map((m) => m[1]);

@@ -2,6 +2,7 @@
 import { PIANO, gauss, wander } from './feel.js';
 import { rng, tidy, ringOn, footwork } from './engine.js';
 import { INSTRUMENTS } from './presets.js';
+import { shapePart } from './shape.js';
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const mean = (a) => a.reduce((x, y) => x + y, 0) / (a.length || 1);
@@ -12,7 +13,7 @@ const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1] ?? 0;
 // lead: how much the band listens to this player for time.
 const PLAYER = {
   piano: { loose: 9, chord: 34, lead: 1 }, epiano: { loose: 9, chord: 34, lead: 1 }, organ: { loose: 9, chord: 30, lead: 1 },
-  guitar: { loose: 10, chord: 65, lead: 1 }, strings: { loose: 14, chord: 40, lead: 1 }, pad: { loose: 14, chord: 40, lead: 1 },
+  guitar: { loose: 10, chord: 65, lead: 1 }, strings: { loose: 14, chord: 40, lead: 1 }, brass: { loose: 10, chord: 30, lead: 1 }, wind: { loose: 10, chord: 25, lead: 1 }, pad: { loose: 14, chord: 40, lead: 1 },
   pluck: { loose: 7, chord: 25, lead: 1 }, lead: { loose: 9, chord: 20, one: true, lead: 1 },
   bass: { loose: 8, chord: 15, one: true, lead: 1.6 }, synthbass: { loose: 7, chord: 15, one: true, lead: 1.6 }, drums: { loose: 9, chord: 22, lead: 2 },
 };
@@ -45,10 +46,13 @@ function findGrid(times, ppq) {
 /**
  * Repairs parts that play together, each in the light of the others.
  *
- * players: [{ notes, cc, inst, pedal }], as readMidi gives notes and cc.
+ * players: [{ notes, cc, inst, pedal, fades, fadeCc, early }], as readMidi gives notes and cc.
+ * fades: how strongly to shape it like its instrument, 0 to 1.5 (default 0). fadeCc: the
+ * controller to write swells on (11). early: ms its sound takes to speak, played ahead by.
  * opts: { amount 0-100, pedal: bool, grid: 'auto' or a key of GRIDS, pedalIn,
  * pedalOut: { cc, on, off, smooth }, ppq, length, msPerTick(t), bar (in ticks) }.
- * Returns one { notes, cc (null when the pedal was left alone), moves, report, heard } per player.
+ * Returns one { notes, cc (null when the pedal was left alone), curve (null when loudness was
+ * left alone), fadeCc, moves, report, heard } per player.
  *
  * What the parts share: the rhythm they line up to, how far the whole band sits from the
  * beat, its slow drift, and the harmony the pedal follows. What stays each player's own:
@@ -96,12 +100,12 @@ export function fixBand(players, opts) {
   return band.map((b) => finish(b, roots, opts));
 }
 
-/** Repairs one part on its own: fixBand with a band of one. opts also has inst. */
-export const fixPart = (notes, cc, opts) => fixBand([{ notes, cc, inst: opts.inst, pedal: opts.pedal }], opts)[0];
+/** Repairs one part on its own: fixBand with a band of one. opts also has what a player has. */
+export const fixPart = (notes, cc, opts) => fixBand([{ notes, cc, ...opts }], opts)[0];
 
-function gather({ notes, cc, inst, pedal = true }, index, { ppq, msPerTick, amount }) {
+function gather({ notes, cc, inst, pedal = true, fades = 0, fadeCc = 11, early = 0 }, index, { ppq, msPerTick, amount }) {
   const P = PLAYER[inst];
-  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null };
+  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null, shape: null };
   // A key that bounced: the same note again within 30 ms, and quieter
   const lastOf = new Map();
   let list = [...notes].sort((a, b) => a.t - b.t || a.p - b.p).map((n) => ({ ...n, was: n.t }));
@@ -119,7 +123,7 @@ function gather({ notes, cc, inst, pedal = true }, index, { ppq, msPerTick, amou
     if (g && n.t - g.notes[0].t <= reach) g.notes.push(n); else groups.push({ notes: [n], index });
   }
   for (const g of groups) { g.at = mean(g.notes.map((n) => n.t)); g.ms = msPerTick(g.at); }
-  return { inst, cc, pedal, P, report, list, groups, main: [], rand: rng(97 + index * 13) };
+  return { inst, cc, pedal, fades, fadeCc, early, P, report, list, groups, main: [], rand: rng(97 + index * 13) };
 }
 
 // Finds each event's place in the rhythm, and how far from it the player landed
@@ -226,7 +230,7 @@ function place(b, { length, msPerTick, amount }, share) {
     const squeeze = wide > P.chord ? 1 - share * (1 - P.chord / wide) : 1;
     const topNote = Math.max(...g.notes.map((n) => n.p));
     for (const n of g.notes) {
-      const finger = report.stiff && g.notes.length > 2 ? ((gauss(rand) * PIANO.chordMs - (n.p === topNote ? PIANO.topEarly : 0)) * share) / g.ms : 0;
+      const finger = report.stiff && g.notes.length > 2 && !(b.inst === 'guitar' && b.fades) ? ((gauss(rand) * PIANO.chordMs - (n.p === topNote ? PIANO.topEarly : 0)) * share) / g.ms : 0;
       const t = clamp(Math.round(g.to + (n.t - g.at) * squeeze + clamp(finger, -30 / g.ms, 30 / g.ms)), 0, Math.max(0, length - 1));
       const moved = Math.abs(t - n.was) * g.ms;
       if (moved > 3) report.moved++;
@@ -268,8 +272,24 @@ function finish(b, roots, opts) {
     const out = { smooth: true, on: 127, off: 0, cc: pressed, ...opts.pedalOut };
     sent = footwork(moves, { song: { pedal: out }, ms: (n) => n / msPerTick(0), length: length + 1 });
   }
-  const done = tidy(list.map(({ t, d, p, v }) => ({ t, d, p, v })), length);
-  return { notes: done, cc: sent, moves, report, heard: ringOn(done, moves, length) };
+  let done = tidy(list.map(({ t, d, p, v }) => ({ t, d, p, v })), length);
+  let curve = null;
+  if (b.fades) {
+    const made = shapePart(done, { inst: b.inst, amount: b.fades, ppq: opts.ppq, length, msPerTick, rand: b.rand });
+    // A player who rode the wheel or the pedal has already done this better
+    const ridden = [1, 2, 7, 11].some((n) => new Set(b.cc.filter((e) => e.cc === n).map((e) => e.v)).size > 3);
+    report.shape = { ...made.report, kept: ridden && made.curve.length > 0 };
+    if (made.curve.length && !ridden) curve = made.curve;
+    done = tidy(made.notes, length);
+  }
+  if (b.early) {
+    const sooner = (e) => ({ ...e, t: Math.max(0, e.t - Math.round(b.early / msPerTick(e.t))) });
+    done = tidy(done.map(sooner), length);
+    curve &&= curve.map(sooner);
+    sent &&= sent.map(sooner);
+    moves = moves.map(sooner);
+  }
+  return { notes: done, cc: sent, curve, fadeCc: b.fadeCc, moves, report, heard: ringOn(done, moves, length) };
 }
 
 function toMoves(foot) {

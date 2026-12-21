@@ -1,3 +1,5 @@
+import { levelAt } from './shape.js';
+
 // A small built-in synth, only for listening in the browser. The exported MIDI
 // has no sound of its own; that comes from the instruments in your DAW.
 
@@ -8,6 +10,8 @@ const SOUNDS = {
   organ: { osc: [['sine', 1, 0.5], ['sine', 2, 0.35], ['sine', 3, 0.2], ['sine', 0.5, 0.3]], a: 0.01, d: 0.1, s: 0.9, r: 0.06, cut: 20, gain: 0.16 },
   pluck: { osc: [['sawtooth', 1, 0.4], ['triangle', 1, 0.5]], a: 0.002, d: 0.9, s: 0, r: 0.12, cut: 5, sweep: 1, gain: 0.3 },
   strings: { osc: [['sawtooth', 1.003, 0.4], ['sawtooth', 0.997, 0.4]], a: 0.22, d: 0.3, s: 0.85, r: 0.4, cut: 4, gain: 0.13 },
+  brass: { osc: [['sawtooth', 1.002, 0.45], ['sawtooth', 0.998, 0.35]], a: 0.05, d: 0.3, s: 0.8, r: 0.18, cut: 6, gain: 0.15 },
+  wind: { osc: [['triangle', 1, 0.8], ['sine', 2, 0.2], ['square', 1, 0.05]], a: 0.06, d: 0.2, s: 0.9, r: 0.14, cut: 5, gain: 0.24 },
   pad: { osc: [['sawtooth', 1.005, 0.35], ['triangle', 0.995, 0.5], ['sine', 2, 0.1]], a: 0.35, d: 0.5, s: 0.8, r: 0.7, cut: 3, gain: 0.15 },
   synth: { osc: [['square', 1, 0.3], ['sawtooth', 1.005, 0.3]], a: 0.002, d: 0.35, s: 0.05, r: 0.15, cut: 7, sweep: 1, gain: 0.26 },
   lead: { osc: [['sawtooth', 1, 0.4], ['square', 1.004, 0.25]], a: 0.01, d: 0.3, s: 0.7, r: 0.15, cut: 5, gain: 0.17 },
@@ -31,8 +35,16 @@ function setup() {
   }
 }
 
-function tone(out, sound, note, at, dur) {
+function tone(out, sound, note, at, dur, { curve, tps }) {
   const S = SOUNDS[sound];
+  if (curve?.length) {
+    // Fades are heard as the DAW would play them
+    const ride = ctx.createGain();
+    ride.gain.setValueAtTime(levelAt(curve, note.t), at);
+    for (const e of curve) if (e.t > note.t && e.t < note.t + note.d + tps * S.r) ride.gain.linearRampToValueAtTime(levelAt([e], e.t), at + (e.t - note.t) / tps);
+    ride.connect(out);
+    out = ride;
+  }
   const hz = 440 * 2 ** ((note.p - 69) / 12);
   const peak = S.gain * (note.v / 127) ** 1.5;
   const amp = ctx.createGain();
@@ -112,7 +124,7 @@ export function makePlayer(source) {
           if (n.t < cur || n.t >= to) continue;
           const at = when + (n.t - cur) / tps;
           if (p.drums) drum(bus, n, at);
-          else tone(bus, p.sound, n, at, n.d / tps);
+          else tone(bus, p.sound, n, at, n.d / tps, { curve: p.curve, tps });
         }
       }
       when += (to - cur) / tps;

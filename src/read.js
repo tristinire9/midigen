@@ -85,12 +85,12 @@ export function readMidi(b) {
 /** A guess at what's playing, from the channel, the sound asked for, the name and the range. */
 export function guessInstrument({ channel, program, name, notes }) {
   if (channel === 10) return 'drums';
-  const said = [[/drum|kit|perc/i, 'drums'], [/bass/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|cello/i, 'strings'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
+  const said = [[/drum|kit|perc/i, 'drums'], [/bass/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|viola|cello|orchestra/i, 'strings'], [/brass|trumpet|trombone|horn|tuba/i, 'brass'], [/flute|sax|oboe|clarinet|bassoon|wind/i, 'wind'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
   if (said) return said[1];
   if (program) {
     const g = program >> 3;
     if (program === 4 || program === 5) return 'epiano';
-    return ['piano', 'pluck', 'organ', 'guitar', 'bass', 'strings', 'strings', 'lead', 'lead', 'lead', 'lead', 'pad', 'pad'][g] ?? 'piano';
+    return ['piano', 'pluck', 'organ', 'guitar', 'bass', 'strings', 'strings', 'brass', 'wind', 'wind', 'lead', 'pad', 'pad'][g] ?? 'piano';
   }
   const mean = notes.reduce((s, n) => s + n.p, 0) / notes.length;
   return mean < 44 ? 'bass' : 'piano';

@@ -2,6 +2,7 @@
 // controller moves. Pure: the same song always gives the same music.
 import { parseChord, detectKey, scaleOf, voice, near, mod12, noteName, usesFlats, parseProgression } from './theory.js';
 import { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } from './feel.js';
+import { shapePart } from './shape.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS } from './presets.js';
 
 export const PPQ = 480;
@@ -226,13 +227,22 @@ function makePart(part, ctx) {
   notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
 
   const { out } = song.pedal;
+  // Held sounds get their player's swells, joins and breaths; strums are already played in
+  const fades = song.fades ?? { cc: 11, amount: 1 };
+  let curve = [];
+  if (I.fade && fades.amount) {
+    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1) });
+    notes = tidy(made.notes, length);
+    curve = made.curve;
+  }
   return {
     id: part.id, inst: part.inst, name: I.name, gm: I.gm, sound: I.sound, drums: !!I.drums, mute: part.mute,
     notes: pedalled && out === 'notes' ? tidy(ringOn(notes, moves, length), length) : notes,
     // What you hear: the pedal played out as note lengths
     heard: pedalled ? tidy(ringOn(notes, moves, length), length) : notes,
     pedal: moves,
-    cc: pedalled && out === 'cc' ? footwork(moves, ctx) : [],
+    cc: [...(pedalled && out === 'cc' ? footwork(moves, ctx) : []), ...curve.map((e) => ({ t: e.t, cc: fades.cc, v: e.v }))],
+    curve,
   };
 }
 

@@ -63,19 +63,29 @@ export function toMidi(result, { onlyPart } = {}) {
   return Uint8Array.from([...head, ...tracks.flat()]);
 }
 
-/** Writes an opened file back with one part's notes, and its pedal if cc is given, replaced. */
-export function rewriteMidi(file, part, { notes, cc }, pedalIn = 64) {
-  const ch = part.channel - 1;
+/**
+ * Writes an opened file back with some parts repaired. changes: a Map from one of
+ * file.parts to { notes, cc, curve, fadeCc, pedalIn }, as fixBand returns them. A cc or
+ * curve that's null leaves the file's own pedal or loudness as it was.
+ */
+export function rewriteMidi(file, changes) {
   const tracks = file.tracks.map((events, track) => {
-    const out = events.filter((e) => !(cc && track === part.track && e.ch === ch && e.cc === pedalIn));
-    for (const p of file.parts) {
-      if (p.track !== track) continue;
-      const c = p.channel - 1;
-      for (const n of p === part ? notes : p.notes) {
-        out.push({ t: n.t, o: 4, b: [0x90 | c, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | c, n.p, 0] });
-      }
+    const mine = file.parts.filter((p) => p.track === track);
+    const dropped = new Set();
+    for (const p of mine) {
+      const to = changes.get(p);
+      if (to?.cc) dropped.add(`${p.channel - 1} ${to.pedalIn ?? 64}`);
+      if (to?.curve) dropped.add(`${p.channel - 1} ${to.fadeCc}`);
     }
-    if (cc && track === part.track) for (const e of cc) out.push({ t: e.t, o: 3, b: [0xb0 | ch, e.cc, e.v] });
+    const out = events.filter((e) => !dropped.has(`${e.ch} ${e.cc}`));
+    for (const p of mine) {
+      const c = p.channel - 1;
+      const to = changes.get(p) ?? p;
+      for (const n of to.notes) out.push({ t: n.t, o: 4, b: [0x90 | c, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | c, n.p, 0] });
+      if (to === p) continue;
+      for (const e of to.cc ?? []) out.push({ t: e.t, o: 3, b: [0xb0 | c, e.cc, e.v] });
+      for (const e of to.curve ?? []) out.push({ t: e.t, o: 3, b: [0xb0 | c, to.fadeCc, e.v] });
+    }
     return chunk(out.map((e) => ({ ...e })), file.length);
   });
   const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, file.format, 0, tracks.length, file.ppq >> 8, file.ppq & 255];

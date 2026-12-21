@@ -428,14 +428,17 @@ const presetsModule = (() => {
 // What each instrument, mood, groove and beat means to the engine.
 // Times inside patterns are sixteenths: "X" accent, "x" hit, "-" hold, "." rest.
 
+// fade: which of feel.js's FADES it follows, for sounds that can swell while held.
 // gm: General MIDI program, 0-based. size: most notes in a chord. vel: usual velocity.
 const INSTRUMENTS = {
   piano: { name: 'Piano', gm: 0, sound: 'keys', center: 64, lo: 48, hi: 84, size: 4, vel: 74, left: 43, pedal: true, style: 'ballad' },
   epiano: { name: 'Electric piano', gm: 4, sound: 'ep', center: 62, lo: 48, hi: 82, size: 4, vel: 70, left: 43, pedal: true, style: 'comp' },
-  organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, style: 'hold' },
+  organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, fade: 'organ', style: 'hold' },
   guitar: { name: 'Guitar', gm: 25, sound: 'pluck', center: 57, lo: 40, hi: 79, size: 5, vel: 76, pedal: false, style: 'strum' },
-  strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, style: 'hold' },
-  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, style: 'hold' },
+  strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, fade: 'strings', style: 'hold' },
+  brass: { name: 'Brass', gm: 61, sound: 'brass', center: 60, lo: 46, hi: 79, size: 3, vel: 80, pedal: false, fade: 'brass', style: 'hold' },
+  wind: { name: 'Flute, sax and other winds', gm: 73, sound: 'wind', center: 72, lo: 58, hi: 91, size: 3, vel: 72, pedal: false, fade: 'wind', style: 'melody' },
+  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, fade: 'pad', style: 'hold' },
   pluck: { name: 'Synth pluck', gm: 84, sound: 'synth', center: 69, lo: 52, hi: 91, size: 4, vel: 74, pedal: false, style: 'arpUp' },
   lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, style: 'melody' },
   bass: { name: 'Bass', gm: 33, sound: 'bass', center: 38, lo: 28, hi: 52, size: 1, vel: 86, pedal: false, bass: true, style: 'follow' },
@@ -564,6 +567,7 @@ const feelModule = (() => {
 //
 // PIANO: 1,276 performances in MAESTRO v3 (concert pianists on Disklaviers).
 // DRUMS: the 4/4 beats in the Groove MIDI Dataset v1 (drummers playing to a click).
+// FADES: solo string, wind and brass players in URMP. STRUM: guitarists in GuitarSet.
 // These are averages and spreads taken from the recordings; no recorded notes are
 // copied. docs/feel.md lists what was measured and how.
 
@@ -624,6 +628,21 @@ const DRUMS = {
 };
 const DRUM_FAMILY = { ballad: 'pop', pop: 'pop', rock: 'rock', house: 'pop', hiphop: 'hiphop', funk: 'funk', bossa: 'latin', reggae: 'funk', jazz: 'jazz' };
 
+// Loudness in decibels across a held note, against its loudest stretch, in ten steps.
+// joined: into another note. last: before a rest. phrase: note by note between rests.
+// Brass players showed no common shape on joined notes, so those stay level.
+// join: ms of gap still meant as a slur. breath: seconds before one is needed.
+const FADES = {
+  strings: { joined: [-2, -1.8, -0.8, -0.6, -0.8, -1.4, -2.2, -2.5, -2.1, -1.5], last: [-1.4, -0.8, -0.5, -0.2, -0.1, -0.7, -2, -2.8, -4.4, -6.7], phrase: [-1.6, 0, 0.5, 0.5, 0.2, 1.1, -4.1], join: 100 },
+  wind: { joined: [-1.7, -0.9, -0.5, -0.7, -0.9, -1, -1.1, -1.2, -0.8, -0.5], last: [-0.5, -0.1, -0.1, -0.4, -0.5, -1.2, -1.8, -3.2, -4.2, -5], phrase: [-0.1, 0.5, 0.4, 0.8, 0.3, 0, -2.6], join: 80, breath: 13 },
+  brass: { joined: [-0.2, 0, 0, 0, 0, 0, 0, 0, -0.2, -0.4], last: [0.4, -0.2, -0.3, -0.3, -0.6, -1, -1.3, -1.9, -3.1, -6], phrase: [0, 0.3, 0, 0.4, 0.5, 0, -1.5], join: 40, breath: 8.5 },
+  // Not measured: a slow bloom for pads, and for organ only the foot leaning on the swell pedal
+  pad: { joined: [-3, -1.6, -0.6, 0, 0, 0, -0.4, -0.9, -1.4, -2], last: [-3, -1.6, -0.6, 0, 0, -0.4, -1.2, -2.4, -4, -6], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1.5] },
+  organ: { joined: [0, 0], last: [0, 0], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1] },
+};
+// ms from string to string, and how much that varies from one strum to the next (as a log)
+const STRUM = { perString: 7.6, spread: 0.45 };
+
 /** A bell-curve random number: usually near 0, rarely past 2. */
 const gauss = (rand) => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
 
@@ -644,13 +663,170 @@ function swell(rand, lag, every, until) {
   };
 }
 
-return { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell };
+return { PIANO, BAND, DRUMS, DRUM_FAMILY, FADES, STRUM, gauss, wander, swell };
+})();
+const shapeModule = (() => {
+// Shapes a part the way its instrument is played: fades and swells, joins, breaths and strums.
+const { FADES, STRUM, gauss } = feelModule;
+const { INSTRUMENTS } = presetsModule;
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const REST = 100; // the controller's value at ordinary loudness, leaving room above for swells
+
+/** Controllers that sampled instruments listen to for loudness while a note is held. */
+const FADE_INPUTS = [
+  { cc: 11, name: 'Expression' }, { cc: 1, name: 'Mod wheel' }, { cc: 2, name: 'Breath' }, { cc: 7, name: 'Volume' },
+];
+const hasFades = (inst) => !!INSTRUMENTS[inst].fade;
+
+const at = (points, x) => { const i = clamp(x, 0, 1) * (points.length - 1); const k = Math.min(points.length - 2, Math.floor(i)); return points[k] + (points[k + 1] - points[k]) * (i - k); };
+// General MIDI's own curve: 40 log10(value / 127) decibels
+const toValue = (db) => clamp(Math.round(REST * 10 ** (db / 40)), 1, 127);
+
+/** The loudness, as a share, that a curve asks for at a moment. */
+function levelAt(curve, t) {
+  let v = REST;
+  for (const e of curve) if (e.t <= t) v = e.v; else break;
+  return (v / REST) ** 2;
+}
+
+/**
+ * notes: [{ t, d, p, v }] in ticks, sorted. opts: { inst, amount (1 is as measured), ppq, length, msPerTick(t) }.
+ * Returns { notes, curve: [{ t, v }], report: { joined, breaths, strums } }; curve is empty
+ * for instruments whose loudness is settled as each note is struck.
+ */
+function shapePart(notes, opts) {
+  const I = INSTRUMENTS[opts.inst];
+  const amount = opts.amount ?? 1;
+  const report = { joined: 0, breaths: 0, strums: 0 };
+  if (!amount || !notes.length || I.drums) return { notes, curve: [], report };
+  const list = notes.map((n) => ({ ...n })).sort((a, b) => a.t - b.t || a.p - b.p);
+  const F = FADES[I.fade];
+  if (opts.inst === 'guitar') strum(list, opts, report);
+  if (I.bass || F) lengths(list, F, opts, report);
+  return { notes: list, curve: F ? fades(list, F, amount, opts) : [], report };
+}
+
+const chordsOf = (list, near) => {
+  const out = [];
+  for (const n of list) { const g = out.at(-1); if (g && n.t - g[0].t <= near(n.t)) g.push(n); else out.push([n]); }
+  return out;
+};
+
+// Blocked chords become strums. Hands swing down on the beat and up between, string by string.
+function strum(list, { ppq, msPerTick, rand = Math.random }, report) {
+  const chords = chordsOf(list, (t) => 60 / msPerTick(t));
+  const slot = (g) => Math.round((g[0].t / ppq) * 4);
+  const used = new Set(chords.map(slot));
+  for (const g of chords) {
+    const ms = msPerTick(g[0].t);
+    if (g.length < 3 || (g.at(-1).t - g[0].t) * ms > 6) continue; // already played with spread
+    const k = slot(g);
+    // With sixteenths about, the hand moves twice as fast, so the offbeat eighth is a downstroke
+    const busy = used.has(k - 1) || used.has(k + 1);
+    const up = k % 2 === 1 || (k % 4 === 2 && !busy);
+    const each = clamp(STRUM.perString * Math.exp(gauss(rand) * STRUM.spread), 3, 16) / ms;
+    const strings = [...g].sort((a, b) => (up ? b.p - a.p : a.p - b.p));
+    const from = Math.max(0, g[0].t - each * (strings.length - 1) * 0.35);
+    strings.forEach((n, i) => {
+      const end = n.t + n.d;
+      n.t = Math.round(from + each * i);
+      n.d = Math.max(1, end - n.t);
+      n.v = clamp(n.v - Math.min(8, i * 2), 1, 127);
+    });
+    report.strums++;
+  }
+  list.sort((a, b) => a.t - b.t || a.p - b.p);
+}
+
+// Where one note meets the next
+function lengths(list, F, { length, msPerTick }, report) {
+  const starts = chordsOf(list, (t) => 40 / msPerTick(t));
+  const single = starts.every((g) => g.length === 1);
+  let run = 0; // where this breath, or bow, began
+  let longest = null;
+  starts.forEach((g, i) => {
+    const next = starts[i + 1];
+    const ms = msPerTick(g[0].t);
+    const gapTo = (n) => (next[0].t - n.t - n.d) * ms;
+    if (next) for (const n of g) {
+      const again = next.some((m) => m.p === n.p);
+      if (again) {
+        // The same note again has to be let go first, or it won't speak
+        if (n.d * ms > 90 && gapTo(n) < 25 && gapTo(n) > -40) n.d = Math.max(1, Math.round(next[0].t - n.t - 25 / ms));
+      } else if (F?.join && n.d * ms > 180 && gapTo(n) < F.join && gapTo(n) > -30) {
+        // Overlapping is what tells a sampled instrument to play a slur
+        const d = Math.min(length - n.t, Math.round(next[0].t - n.t + 30 / ms));
+        if (d !== n.d) { n.d = d; report.joined++; }
+      }
+    }
+    if (!F?.breath || !single) return;
+    const [n] = g;
+    if (!i || (n.t - starts[i - 1][0].t - starts[i - 1][0].d) * ms > 150) { run = n.t; longest = null; }
+    if ((n.t - run) * ms > F.breath * 350 && (!longest || n.d > longest.d)) longest = n;
+    if ((n.t + n.d - run) * ms > F.breath * 1000 && longest && next) {
+      longest.d = Math.round(longest.d - Math.min(250 / ms, longest.d * 0.35));
+      report.breaths++;
+      run = longest.t + longest.d;
+      longest = null;
+    }
+  });
+}
+
+function fades(list, F, amount, { length, msPerTick, ppq }) {
+  // A new shape begins when most of what's sounding is new, so a tune over a held chord doesn't pump it
+  const groups = chordsOf(list, (t) => Math.min(60 / msPerTick(t), ppq / 8));
+  const segs = [];
+  let held = [];
+  for (const g of groups) {
+    held = held.filter((n) => n.t + n.d > g[0].t + 80 / msPerTick(n.t));
+    if (g.length >= held.length) segs.push({ a: g[0].t, b: 0, v: Math.max(...g.map((n) => n.v)) });
+    held.push(...g);
+    segs.at(-1).b = Math.max(segs.at(-1).b, ...held.map((n) => n.t + n.d));
+  }
+  const usual = [...segs].sort((x, y) => x.v - y.v)[segs.length >> 1].v;
+  let phrase = [];
+  const close = () => {
+    phrase.forEach((s, i) => {
+      s.level = phrase.length > 4 ? at(F.phrase, i / (phrase.length - 1)) : 0;
+      // Many of these instruments ignore how hard a held note was struck, so the curve carries some of it
+      s.level += clamp(40 * Math.log10(s.v / usual) * 0.4, -3, 3);
+    });
+    phrase = [];
+  };
+  segs.forEach((s, i) => {
+    const next = segs[i + 1]?.a ?? Infinity;
+    s.rest = (next - s.b) * msPerTick(s.a) > 150;
+    s.b = s.rest ? s.b : next;
+    phrase.push(s);
+    if (s.rest) close();
+  });
+  const curve = [];
+  const put = (t, v) => { if (v !== curve.at(-1)?.v) { if (curve.at(-1)?.t === t) curve.at(-1).v = v; else curve.push({ t, v }); } };
+  let db = null;
+  segs.forEach((s) => {
+    const ms = msPerTick(s.a);
+    const deep = clamp(((s.b - s.a) * ms - 250) / 350, 0, 1); // short notes are over before they can swell
+    const points = s.rest ? F.last : F.joined;
+    const want = (t) => (s.level + at(points, (t - s.a) / (s.b - s.a)) * deep) * amount;
+    const step = Math.max(1, Math.round(20 / ms));
+    if (db === null) { db = want(s.a); put(Math.max(0, s.a - (curve.length ? Math.round(30 / ms) : s.a)), toValue(db)); }
+    // Eased, so the join between two notes is a lean and not a step
+    for (let t = s.a; t < s.b; t += step) { db += (want(t) - db) * 0.35; put(t, toValue(db)); }
+    if (s.rest) db = null; // the hall carries the end of the note; the next starts fresh
+  });
+  put(Math.max(length, curve.at(-1).t + 1), REST);
+  return curve;
+}
+
+return { FADE_INPUTS, hasFades, levelAt, shapePart };
 })();
 const engineModule = (() => {
 // Turns a song (chords, mood, groove, beat, parts, pedal) into notes and
 // controller moves. Pure: the same song always gives the same music.
 const { parseChord, detectKey, scaleOf, voice, near, mod12, noteName, usesFlats, parseProgression } = theoryModule;
 const { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } = feelModule;
+const { shapePart } = shapeModule;
 const { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS } = presetsModule;
 
 const PPQ = 480;
@@ -875,13 +1051,22 @@ function makePart(part, ctx) {
   notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
 
   const { out } = song.pedal;
+  // Held sounds get their player's swells, joins and breaths; strums are already played in
+  const fades = song.fades ?? { cc: 11, amount: 1 };
+  let curve = [];
+  if (I.fade && fades.amount) {
+    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1) });
+    notes = tidy(made.notes, length);
+    curve = made.curve;
+  }
   return {
     id: part.id, inst: part.inst, name: I.name, gm: I.gm, sound: I.sound, drums: !!I.drums, mute: part.mute,
     notes: pedalled && out === 'notes' ? tidy(ringOn(notes, moves, length), length) : notes,
     // What you hear: the pedal played out as note lengths
     heard: pedalled ? tidy(ringOn(notes, moves, length), length) : notes,
     pedal: moves,
-    cc: pedalled && out === 'cc' ? footwork(moves, ctx) : [],
+    cc: [...(pedalled && out === 'cc' ? footwork(moves, ctx) : []), ...curve.map((e) => ({ t: e.t, cc: fades.cc, v: e.v }))],
+    curve,
   };
 }
 
@@ -1289,19 +1474,29 @@ function toMidi(result, { onlyPart } = {}) {
   return Uint8Array.from([...head, ...tracks.flat()]);
 }
 
-/** Writes an opened file back with one part's notes, and its pedal if cc is given, replaced. */
-function rewriteMidi(file, part, { notes, cc }, pedalIn = 64) {
-  const ch = part.channel - 1;
+/**
+ * Writes an opened file back with some parts repaired. changes: a Map from one of
+ * file.parts to { notes, cc, curve, fadeCc, pedalIn }, as fixBand returns them. A cc or
+ * curve that's null leaves the file's own pedal or loudness as it was.
+ */
+function rewriteMidi(file, changes) {
   const tracks = file.tracks.map((events, track) => {
-    const out = events.filter((e) => !(cc && track === part.track && e.ch === ch && e.cc === pedalIn));
-    for (const p of file.parts) {
-      if (p.track !== track) continue;
-      const c = p.channel - 1;
-      for (const n of p === part ? notes : p.notes) {
-        out.push({ t: n.t, o: 4, b: [0x90 | c, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | c, n.p, 0] });
-      }
+    const mine = file.parts.filter((p) => p.track === track);
+    const dropped = new Set();
+    for (const p of mine) {
+      const to = changes.get(p);
+      if (to?.cc) dropped.add(`${p.channel - 1} ${to.pedalIn ?? 64}`);
+      if (to?.curve) dropped.add(`${p.channel - 1} ${to.fadeCc}`);
     }
-    if (cc && track === part.track) for (const e of cc) out.push({ t: e.t, o: 3, b: [0xb0 | ch, e.cc, e.v] });
+    const out = events.filter((e) => !dropped.has(`${e.ch} ${e.cc}`));
+    for (const p of mine) {
+      const c = p.channel - 1;
+      const to = changes.get(p) ?? p;
+      for (const n of to.notes) out.push({ t: n.t, o: 4, b: [0x90 | c, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | c, n.p, 0] });
+      if (to === p) continue;
+      for (const e of to.cc ?? []) out.push({ t: e.t, o: 3, b: [0xb0 | c, e.cc, e.v] });
+      for (const e of to.curve ?? []) out.push({ t: e.t, o: 3, b: [0xb0 | c, to.fadeCc, e.v] });
+    }
     return chunk(out.map((e) => ({ ...e })), file.length);
   });
   const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, file.format, 0, tracks.length, file.ppq >> 8, file.ppq & 255];
@@ -1398,12 +1593,12 @@ function readMidi(b) {
 /** A guess at what's playing, from the channel, the sound asked for, the name and the range. */
 function guessInstrument({ channel, program, name, notes }) {
   if (channel === 10) return 'drums';
-  const said = [[/drum|kit|perc/i, 'drums'], [/bass/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|cello/i, 'strings'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
+  const said = [[/drum|kit|perc/i, 'drums'], [/bass/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|viola|cello|orchestra/i, 'strings'], [/brass|trumpet|trombone|horn|tuba/i, 'brass'], [/flute|sax|oboe|clarinet|bassoon|wind/i, 'wind'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
   if (said) return said[1];
   if (program) {
     const g = program >> 3;
     if (program === 4 || program === 5) return 'epiano';
-    return ['piano', 'pluck', 'organ', 'guitar', 'bass', 'strings', 'strings', 'lead', 'lead', 'lead', 'lead', 'pad', 'pad'][g] ?? 'piano';
+    return ['piano', 'pluck', 'organ', 'guitar', 'bass', 'strings', 'strings', 'brass', 'wind', 'wind', 'lead', 'pad', 'pad'][g] ?? 'piano';
   }
   const mean = notes.reduce((s, n) => s + n.p, 0) / notes.length;
   return mean < 44 ? 'bass' : 'piano';
@@ -1416,6 +1611,7 @@ const fixModule = (() => {
 const { PIANO, gauss, wander } = feelModule;
 const { rng, tidy, ringOn, footwork } = engineModule;
 const { INSTRUMENTS } = presetsModule;
+const { shapePart } = shapeModule;
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const mean = (a) => a.reduce((x, y) => x + y, 0) / (a.length || 1);
@@ -1426,7 +1622,7 @@ const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1] ?? 0;
 // lead: how much the band listens to this player for time.
 const PLAYER = {
   piano: { loose: 9, chord: 34, lead: 1 }, epiano: { loose: 9, chord: 34, lead: 1 }, organ: { loose: 9, chord: 30, lead: 1 },
-  guitar: { loose: 10, chord: 65, lead: 1 }, strings: { loose: 14, chord: 40, lead: 1 }, pad: { loose: 14, chord: 40, lead: 1 },
+  guitar: { loose: 10, chord: 65, lead: 1 }, strings: { loose: 14, chord: 40, lead: 1 }, brass: { loose: 10, chord: 30, lead: 1 }, wind: { loose: 10, chord: 25, lead: 1 }, pad: { loose: 14, chord: 40, lead: 1 },
   pluck: { loose: 7, chord: 25, lead: 1 }, lead: { loose: 9, chord: 20, one: true, lead: 1 },
   bass: { loose: 8, chord: 15, one: true, lead: 1.6 }, synthbass: { loose: 7, chord: 15, one: true, lead: 1.6 }, drums: { loose: 9, chord: 22, lead: 2 },
 };
@@ -1459,10 +1655,13 @@ function findGrid(times, ppq) {
 /**
  * Repairs parts that play together, each in the light of the others.
  *
- * players: [{ notes, cc, inst, pedal }], as readMidi gives notes and cc.
+ * players: [{ notes, cc, inst, pedal, fades, fadeCc, early }], as readMidi gives notes and cc.
+ * fades: how strongly to shape it like its instrument, 0 to 1.5 (default 0). fadeCc: the
+ * controller to write swells on (11). early: ms its sound takes to speak, played ahead by.
  * opts: { amount 0-100, pedal: bool, grid: 'auto' or a key of GRIDS, pedalIn,
  * pedalOut: { cc, on, off, smooth }, ppq, length, msPerTick(t), bar (in ticks) }.
- * Returns one { notes, cc (null when the pedal was left alone), moves, report, heard } per player.
+ * Returns one { notes, cc (null when the pedal was left alone), curve (null when loudness was
+ * left alone), fadeCc, moves, report, heard } per player.
  *
  * What the parts share: the rhythm they line up to, how far the whole band sits from the
  * beat, its slow drift, and the harmony the pedal follows. What stays each player's own:
@@ -1510,12 +1709,12 @@ function fixBand(players, opts) {
   return band.map((b) => finish(b, roots, opts));
 }
 
-/** Repairs one part on its own: fixBand with a band of one. opts also has inst. */
-const fixPart = (notes, cc, opts) => fixBand([{ notes, cc, inst: opts.inst, pedal: opts.pedal }], opts)[0];
+/** Repairs one part on its own: fixBand with a band of one. opts also has what a player has. */
+const fixPart = (notes, cc, opts) => fixBand([{ notes, cc, ...opts }], opts)[0];
 
-function gather({ notes, cc, inst, pedal = true }, index, { ppq, msPerTick, amount }) {
+function gather({ notes, cc, inst, pedal = true, fades = 0, fadeCc = 11, early = 0 }, index, { ppq, msPerTick, amount }) {
   const P = PLAYER[inst];
-  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null };
+  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null, shape: null };
   // A key that bounced: the same note again within 30 ms, and quieter
   const lastOf = new Map();
   let list = [...notes].sort((a, b) => a.t - b.t || a.p - b.p).map((n) => ({ ...n, was: n.t }));
@@ -1533,7 +1732,7 @@ function gather({ notes, cc, inst, pedal = true }, index, { ppq, msPerTick, amou
     if (g && n.t - g.notes[0].t <= reach) g.notes.push(n); else groups.push({ notes: [n], index });
   }
   for (const g of groups) { g.at = mean(g.notes.map((n) => n.t)); g.ms = msPerTick(g.at); }
-  return { inst, cc, pedal, P, report, list, groups, main: [], rand: rng(97 + index * 13) };
+  return { inst, cc, pedal, fades, fadeCc, early, P, report, list, groups, main: [], rand: rng(97 + index * 13) };
 }
 
 // Finds each event's place in the rhythm, and how far from it the player landed
@@ -1640,7 +1839,7 @@ function place(b, { length, msPerTick, amount }, share) {
     const squeeze = wide > P.chord ? 1 - share * (1 - P.chord / wide) : 1;
     const topNote = Math.max(...g.notes.map((n) => n.p));
     for (const n of g.notes) {
-      const finger = report.stiff && g.notes.length > 2 ? ((gauss(rand) * PIANO.chordMs - (n.p === topNote ? PIANO.topEarly : 0)) * share) / g.ms : 0;
+      const finger = report.stiff && g.notes.length > 2 && !(b.inst === 'guitar' && b.fades) ? ((gauss(rand) * PIANO.chordMs - (n.p === topNote ? PIANO.topEarly : 0)) * share) / g.ms : 0;
       const t = clamp(Math.round(g.to + (n.t - g.at) * squeeze + clamp(finger, -30 / g.ms, 30 / g.ms)), 0, Math.max(0, length - 1));
       const moved = Math.abs(t - n.was) * g.ms;
       if (moved > 3) report.moved++;
@@ -1682,8 +1881,24 @@ function finish(b, roots, opts) {
     const out = { smooth: true, on: 127, off: 0, cc: pressed, ...opts.pedalOut };
     sent = footwork(moves, { song: { pedal: out }, ms: (n) => n / msPerTick(0), length: length + 1 });
   }
-  const done = tidy(list.map(({ t, d, p, v }) => ({ t, d, p, v })), length);
-  return { notes: done, cc: sent, moves, report, heard: ringOn(done, moves, length) };
+  let done = tidy(list.map(({ t, d, p, v }) => ({ t, d, p, v })), length);
+  let curve = null;
+  if (b.fades) {
+    const made = shapePart(done, { inst: b.inst, amount: b.fades, ppq: opts.ppq, length, msPerTick, rand: b.rand });
+    // A player who rode the wheel or the pedal has already done this better
+    const ridden = [1, 2, 7, 11].some((n) => new Set(b.cc.filter((e) => e.cc === n).map((e) => e.v)).size > 3);
+    report.shape = { ...made.report, kept: ridden && made.curve.length > 0 };
+    if (made.curve.length && !ridden) curve = made.curve;
+    done = tidy(made.notes, length);
+  }
+  if (b.early) {
+    const sooner = (e) => ({ ...e, t: Math.max(0, e.t - Math.round(b.early / msPerTick(e.t))) });
+    done = tidy(done.map(sooner), length);
+    curve &&= curve.map(sooner);
+    sent &&= sent.map(sooner);
+    moves = moves.map(sooner);
+  }
+  return { notes: done, cc: sent, curve, fadeCc: b.fadeCc, moves, report, heard: ringOn(done, moves, length) };
 }
 
 function toMoves(foot) {
@@ -1799,6 +2014,8 @@ function zip(files) {
 return { zip };
 })();
 const audioModule = (() => {
+const { levelAt } = shapeModule;
+
 // A small built-in synth, only for listening in the browser. The exported MIDI
 // has no sound of its own; that comes from the instruments in your DAW.
 
@@ -1809,6 +2026,8 @@ const SOUNDS = {
   organ: { osc: [['sine', 1, 0.5], ['sine', 2, 0.35], ['sine', 3, 0.2], ['sine', 0.5, 0.3]], a: 0.01, d: 0.1, s: 0.9, r: 0.06, cut: 20, gain: 0.16 },
   pluck: { osc: [['sawtooth', 1, 0.4], ['triangle', 1, 0.5]], a: 0.002, d: 0.9, s: 0, r: 0.12, cut: 5, sweep: 1, gain: 0.3 },
   strings: { osc: [['sawtooth', 1.003, 0.4], ['sawtooth', 0.997, 0.4]], a: 0.22, d: 0.3, s: 0.85, r: 0.4, cut: 4, gain: 0.13 },
+  brass: { osc: [['sawtooth', 1.002, 0.45], ['sawtooth', 0.998, 0.35]], a: 0.05, d: 0.3, s: 0.8, r: 0.18, cut: 6, gain: 0.15 },
+  wind: { osc: [['triangle', 1, 0.8], ['sine', 2, 0.2], ['square', 1, 0.05]], a: 0.06, d: 0.2, s: 0.9, r: 0.14, cut: 5, gain: 0.24 },
   pad: { osc: [['sawtooth', 1.005, 0.35], ['triangle', 0.995, 0.5], ['sine', 2, 0.1]], a: 0.35, d: 0.5, s: 0.8, r: 0.7, cut: 3, gain: 0.15 },
   synth: { osc: [['square', 1, 0.3], ['sawtooth', 1.005, 0.3]], a: 0.002, d: 0.35, s: 0.05, r: 0.15, cut: 7, sweep: 1, gain: 0.26 },
   lead: { osc: [['sawtooth', 1, 0.4], ['square', 1.004, 0.25]], a: 0.01, d: 0.3, s: 0.7, r: 0.15, cut: 5, gain: 0.17 },
@@ -1832,8 +2051,16 @@ function setup() {
   }
 }
 
-function tone(out, sound, note, at, dur) {
+function tone(out, sound, note, at, dur, { curve, tps }) {
   const S = SOUNDS[sound];
+  if (curve?.length) {
+    // Fades are heard as the DAW would play them
+    const ride = ctx.createGain();
+    ride.gain.setValueAtTime(levelAt(curve, note.t), at);
+    for (const e of curve) if (e.t > note.t && e.t < note.t + note.d + tps * S.r) ride.gain.linearRampToValueAtTime(levelAt([e], e.t), at + (e.t - note.t) / tps);
+    ride.connect(out);
+    out = ride;
+  }
   const hz = 440 * 2 ** ((note.p - 69) / 12);
   const peak = S.gain * (note.v / 127) ** 1.5;
   const amp = ctx.createGain();
@@ -1913,7 +2140,7 @@ function makePlayer(source) {
           if (n.t < cur || n.t >= to) continue;
           const at = when + (n.t - cur) / tps;
           if (p.drums) drum(bus, n, at);
-          else tone(bus, p.sound, n, at, n.d / tps);
+          else tone(bus, p.sound, n, at, n.d / tps, { curve: p.curve, tps });
         }
       }
       when += (to - cur) / tps;
