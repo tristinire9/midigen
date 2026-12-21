@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vst3::Steinberg::Vst::*;
@@ -148,7 +149,15 @@ struct Daw {
 }
 
 impl Daw {
+    /// Midigen itself
     fn new() -> Self {
+        Self::open(0)
+    }
+
+    /// One of the plug-ins in the file: 0 is Midigen, 1 is Midigen Mix
+    fn open(which: i32) -> Self {
+        // Before the plug-in first asks, and always the same, so tests side by side don't mind
+        unsafe { std::env::set_var("MIDIGEN_HOST", "Studio One") };
         let file = format!("{}midigen_plugin{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
         let path: PathBuf = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).with_file_name(if cfg!(debug_assertions) { "debug" } else { "release" }).join(file);
         // cargo test doesn't make this file, so an old one could be tested by mistake
@@ -166,17 +175,18 @@ impl Daw {
             assert!(lib.get::<unsafe extern "C" fn() -> bool>(b"InitDll").unwrap()());
             let get = lib.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory").unwrap();
             let factory = ComPtr::from_raw(get()).unwrap();
-            assert_eq!(factory.countClasses(), 1);
+            assert_eq!(factory.countClasses(), 2);
             let mut info: PClassInfo = std::mem::zeroed();
-            assert_eq!(factory.getClassInfo(0, &mut info), kResultOk);
+            assert_eq!(factory.getClassInfo(which, &mut info), kResultOk);
             let mut made = std::ptr::null_mut();
             assert_eq!(factory.createInstance(info.cid.as_ptr(), IComponent_iid.as_ptr(), &mut made), kResultOk);
             let part = ComPtr::from_raw(made as *mut IComponent).unwrap();
             assert_eq!(part.initialize(std::ptr::null_mut()), kResultOk);
             let audio: ComPtr<IAudioProcessor> = part.cast().unwrap();
             let edit: ComPtr<IEditController> = part.cast().expect("one object is both halves");
-            assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32), 1);
-            assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kOutput as i32), 1);
+            let events = if which == 0 { 1 } else { 0 };
+            assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32), events);
+            assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kOutput as i32), events);
             let edits = Edits::default();
             let handler = ComWrapper::new(edits.clone());
             assert_eq!(edit.setComponentHandler(handler.to_com_ptr::<IComponentHandler>().unwrap().as_ptr()), kResultOk);
@@ -408,6 +418,178 @@ fn hears_a_band_then_plays_it_back_tighter() {
     again.extend(other.play(&vec![], 0.0, 0.1, false));
     check_nothing_hangs(&again);
     assert_eq!(notes(&again), notes(&song));
+}
+
+/// Studio One's side of a channel: a component handler that also answers questions about it
+#[repr(C)]
+struct Channel {
+    table: *const [usize; 7],
+    answers: *const [usize; 6],
+    name: &'static str,
+    main: bool,
+    selected: bool,
+    volume: f64,
+    asked: AtomicU32,
+}
+mod channel {
+    use super::*;
+    /// The object, from either of its two faces
+    unsafe fn me<'a>(p: *mut c_void) -> &'a Channel {
+        unsafe {
+            let first = &*(p as *const Channel);
+            if first.table == &raw const TABLE.0 { first } else { &*((p as *const usize).sub(1) as *const Channel) }
+        }
+    }
+    unsafe extern "system" fn query(p: *mut c_void, id: *const [u8; 16], out: *mut *mut c_void) -> i32 {
+        unsafe {
+            let c = me(p);
+            let provider = [midigen_plugin::desk::PROVIDER, midigen_plugin::desk::PROVIDER2].contains(&*id);
+            *out = if provider { &raw const c.answers as *mut c_void } else { c as *const _ as *mut c_void };
+        }
+        0
+    }
+    unsafe extern "system" fn count(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "system" fn yes(_: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "system" fn number(p: *mut c_void, v: *mut i32, what: *const std::ffi::c_char) -> i32 {
+        let c = unsafe { me(p) };
+        c.asked.fetch_add(1, Ordering::Relaxed);
+        let got = match unsafe { std::ffi::CStr::from_ptr(what) }.to_str().unwrap() {
+            "main" => c.main as i32,
+            "selected" => c.selected as i32,
+            "type" => if c.main { 5 } else { 0 },
+            "mute" => 0,
+            _ => return 1,
+        };
+        unsafe { *v = got };
+        0
+    }
+    unsafe extern "system" fn text(p: *mut c_void, v: *mut u16, _: i32, what: *const std::ffi::c_char) -> i32 {
+        if unsafe { std::ffi::CStr::from_ptr(what) } != c"name" {
+            return 1;
+        }
+        for (i, x) in unsafe { me(p) }.name.encode_utf16().chain([0]).enumerate() {
+            unsafe { *v.add(i) = x };
+        }
+        0
+    }
+    unsafe extern "system" fn real(p: *mut c_void, v: *mut f64, what: *const std::ffi::c_char) -> i32 {
+        unsafe { *v = if std::ffi::CStr::from_ptr(what) == c"volume" { me(p).volume } else { 0.5 } };
+        0
+    }
+    pub struct Tables(pub [usize; 7], pub [usize; 6]);
+    pub static TABLE: std::sync::LazyLock<Tables> = std::sync::LazyLock::new(|| {
+        let base = [query as *const () as usize, count as *const () as usize, count as *const () as usize];
+        let yes = yes as *const () as usize;
+        Tables([base[0], base[1], base[2], yes, yes, yes, yes], [base[0], base[1], base[2], number as *const () as usize, text as *const () as usize, real as *const () as usize])
+    });
+}
+
+/// Puts a Midigen Mix on a channel
+fn listen(name: &'static str, main: bool, selected: bool, volume: f64) -> (Daw, &'static Channel) {
+    let c: &'static Channel = Box::leak(Box::new(Channel { table: &raw const channel::TABLE.0, answers: &raw const channel::TABLE.1, name, main, selected, volume, asked: AtomicU32::new(0) }));
+    let d = Daw::open(1);
+    assert_eq!(unsafe { d.edit.setComponentHandler(c as *const _ as *mut IComponentHandler) }, kResultOk);
+    unsafe {
+        let mut setup = ProcessSetup { processMode: 0, symbolicSampleSize: 0, maxSamplesPerBlock: BLOCK as i32, sampleRate: RATE };
+        assert_eq!(d.audio.setupProcessing(&mut setup), kResultOk);
+        for way in [BusDirections_::kInput, BusDirections_::kOutput] {
+            d.part.activateBus(MediaTypes_::kAudio as i32, way as i32, 0, 1);
+        }
+        assert_eq!(d.part.setActive(1), kResultOk);
+        d.audio.setProcessing(1);
+    }
+    (d, c)
+}
+
+impl Daw {
+    /// Sends sound through from the start of the song, and checks it comes out untouched
+    fn sound(&self, seconds: f64, wave: impl Fn(f64) -> f64) {
+        for b in 0..(seconds * RATE) as usize / BLOCK {
+            let mut one: Vec<f32> = (0..BLOCK).map(|i| wave((b * BLOCK + i) as f64 / RATE) as f32).collect();
+            let (mut two, mut left, mut right) = (one.clone(), vec![9.0f32; BLOCK], vec![9.0f32; BLOCK]);
+            unsafe {
+                let (mut from, mut to) = ([one.as_mut_ptr(), two.as_mut_ptr()], [left.as_mut_ptr(), right.as_mut_ptr()]);
+                let bus = |sides: *mut *mut f32| AudioBusBuffers { numChannels: 2, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: sides } };
+                let (mut i, mut o) = (bus(from.as_mut_ptr()), bus(to.as_mut_ptr()));
+                let mut time: ProcessContext = std::mem::zeroed();
+                time.state = ProcessContext_::StatesAndFlags_::kPlaying as u32;
+                (time.sampleRate, time.projectTimeSamples) = (RATE, (b * BLOCK) as i64);
+                let mut data: ProcessData = std::mem::zeroed();
+                (data.numSamples, data.numInputs, data.numOutputs, data.inputs, data.outputs, data.processContext) = (BLOCK as i32, 1, 1, &mut i, &mut o, &mut time);
+                assert_eq!(self.audio.process(&mut data), kResultOk);
+            }
+            assert!(left == one && right == two, "the sound is left alone");
+            if b % 90 == 0 {
+                std::thread::sleep(Duration::from_millis(35)); // a real song goes by slower than this
+            }
+        }
+    }
+}
+
+#[test]
+fn midigen_mix_passes_sound_through_and_asks_about_its_channel() {
+    let (d, c) = listen("Lead Vocal", false, true, 1.0);
+    assert!(c.asked.load(Ordering::Relaxed) >= 5, "it asks Studio One as soon as they meet");
+    d.sound(2.0, |t| (t * 2000.0).sin() * 0.3);
+    // What the user said is kept in the song
+    let saved = String::from_utf8_lossy(&d.state()).into_owned();
+    assert!(saved.contains("notes") && saved.contains("done"), "{saved}");
+    let (other, _) = listen("Lead Vocal", false, true, 1.0);
+    other.restore(&d.state());
+    assert_eq!(other.state(), d.state());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "opens a window"]
+fn mix_window() {
+    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
+    // A little band, with a few things wrong in it
+    let noise = |t: f64| ((t * 91234.5).sin() * 43758.5453).fract();
+    let hit = move |t: f64, every: f64, fall: f64| (-(t % every) * fall).exp();
+    let vocal = move |t: f64| (0..12).map(|k| (t * 1382.0 * (k + 1) as f64).sin() / (k + 1) as f64).sum::<f64>() * 0.05 * if t % 8.0 < 4.0 { 1.0 } else { 0.2 } + noise(t) * 0.01;
+    let guitar = move |t: f64| (0..10).map(|k| (t * 1240.0 * (k + 1) as f64).sin() / (k + 1) as f64).sum::<f64>() * 0.12 + (t * 1900.0).sin() * 0.12;
+    let bass = move |t: f64| (t * 345.0).sin() * 0.45 + (t * 690.0).sin() * 0.1;
+    let kick = move |t: f64| (t * 360.0).sin() * hit(t, 0.5, 14.0) * 0.9;
+    let tracks: Vec<_> = [("Lead Vocal", true), ("Rhythm Gtr", true), ("Bass", false), ("Kick", false)].into_iter().map(|(n, s)| listen(n, false, s, 1.0).0).collect();
+    let main = listen("Main", true, false, 1.0).0;
+    let (x, n) = x11rb::connect(None).unwrap();
+    let id = x.generate_id().unwrap();
+    x.create_window(0, id, x.setup().roots[n].root, 0, 0, 760, 540, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+    x.map_window(id).unwrap();
+    x.sync().unwrap();
+    let dir = std::env::var("SHOTS").unwrap_or(".".into());
+    let shoot = |name: &str| {
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(std::process::Command::new("import").args(["-window", "root", &format!("{dir}/{name}.png")]).status().unwrap().success());
+    };
+    let click = |x: i32, y: i32| {
+        std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
+    };
+    unsafe {
+        let view = ComPtr::from_raw(main.edit.createView(ViewType::kEditor)).unwrap();
+        assert_eq!(view.attached(id as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
+        shoot("m1-menu");
+        click(280, 240);
+        shoot("m2-mix-empty");
+        tracks[0].sound(24.0, vocal);
+        tracks[1].sound(24.0, guitar);
+        tracks[2].sound(24.0, bass);
+        tracks[3].sound(24.0, kick);
+        main.sound(24.0, move |t| (vocal(t) + guitar(t) + bass(t) + kick(t)) * 0.8);
+        shoot("m3-mix");
+        click(45, 30);
+        std::thread::sleep(Duration::from_millis(500));
+        click(490, 240);
+        shoot("m4-master");
+        click(32, 145);
+        shoot("m5-master-ticked");
+        view.removed();
+    }
 }
 
 #[cfg(target_os = "linux")]

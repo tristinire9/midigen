@@ -37,8 +37,14 @@ output{float:right;font-weight:400;color:var(--soft)}
 .grow{flex:1}
 header{background:#120e10;color:#fff;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;padding:10px 24px}
 header button{border-color:transparent}
-nav{display:flex;gap:4px}
-nav button[aria-pressed=true]{background:#3a3135}
+header h2{font-size:17px;font-weight:600}
+#home{display:grid;align-content:center;justify-items:center;gap:28px;min-height:calc(100vh - 62px);padding:24px}
+#home h2{font-size:32px;text-align:center}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;width:100%;max-width:720px}
+nav button{display:grid;align-content:start;gap:8px;min-height:150px;padding:24px;border-radius:12px;background:var(--key);text-align:left;font-weight:400}
+nav button:hover{border-color:var(--red)}
+nav b{font-size:24px;font-weight:800;line-height:1.1}
+nav span{color:var(--soft);font-size:16px}
 header .play{background:#fff;color:#120e10;min-width:88px}
 header .play:hover{background:#e6dfe1}
 .tempo{display:flex;align-items:center;gap:8px}
@@ -105,7 +111,8 @@ input,textarea,#fReport,.msg{user-select:text;-webkit-user-select:text}
 <body>
 <header>
   <h1>Midigen</h1>
-  <nav><button id="goCreate" type="button" aria-pressed="true">Create</button><button id="goFix" type="button" aria-pressed="false">Fix a MIDI</button></nav>
+  <button id="goHome" type="button">Menu</button>
+  <h2 id="pageName"></h2>
   <span class="grow"></span>
   <button id="play" class="play" type="button">Play</button>
   <label class="tempo">Tempo <input id="bpm" type="number" min="30" max="260" step="1" inputmode="numeric"></label>
@@ -115,7 +122,15 @@ input,textarea,#fReport,.msg{user-select:text;-webkit-user-select:text}
   <button id="export" type="button" class="main">Export</button>
 </header>
 
-<main id="create">
+<main id="home">
+  <h2>What would you like to do?</h2>
+  <nav>
+    <button id="goCreate" type="button"><b>Create</b><span>Type chords and get MIDI parts that sound played.</span></button>
+    <button id="goFix" type="button"><b>Fix a MIDI</b><span>Tidy the timing, pedal and fades of a file you have.</span></button>
+  </nav>
+</main>
+
+<main id="create" hidden>
   <section class="feel" aria-label="Feel">
     <label>Mood <select id="mood"></select></label>
     <label>Groove <select id="groove"></select></label>
@@ -2518,7 +2533,7 @@ let lastTag = '';
 let lastAt = 0;
 
 const opened = new Set(); // parts showing their extra settings
-let page = 'create';
+let page = 'home';
 const player = makePlayer(() => (page === 'fix' && fixer.playing()) || result);
 const fixer = fixPage({ player, frame: () => { if (!player.playing) frame(); } });
 
@@ -2863,14 +2878,20 @@ on('saveEach', 'click', async () => {
 // ---- Pages
 function show(to) {
   if (player.playing) toggle();
+  const from = page;
   page = to;
   player.seek(0);
-  for (const [id, name] of [['create', 'goCreate'], ['fix', 'goFix']]) { $(id).hidden = id !== to; $(name).setAttribute('aria-pressed', id === to); }
-  for (const el of ['undo', 'redo']) $(el).hidden = to === 'fix';
-  document.querySelector('.tempo').hidden = to === 'fix';
-  if (to === 'fix') fixer.show(); else { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
-  frame();
+  for (const id of ['home', 'create', 'fix']) $(id).hidden = id !== to;
+  // The bar only holds what the page can use
+  for (const id of ['goHome', 'play', 'export']) $(id).hidden = to === 'home';
+  for (const id of ['undo', 'redo']) $(id).hidden = to !== 'create';
+  document.querySelector('.tempo').hidden = to !== 'create';
+  $('pageName').textContent = { home: '', create: 'Create', fix: 'Fix a MIDI' }[to];
+  if (to === 'fix') fixer.show();
+  if (to === 'create') { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
+  if (to !== 'home') frame(); else if (from !== 'home') $(from === 'fix' ? 'goFix' : 'goCreate').focus({ preventScroll: true });
 }
+on('goHome', 'click', () => show('home'));
 on('goCreate', 'click', () => show('create'));
 on('goFix', 'click', () => show('fix'));
 // Click away from an open Fine-tune panel to close it
@@ -2891,7 +2912,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 function toggle() {
-  if (page === 'fix' && !fixer.playing()) return;
+  if (page === 'home' || (page === 'fix' && !fixer.playing())) return;
   if (player.playing) player.stop(); else player.play();
   $('play').textContent = player.playing ? 'Stop' : 'Play';
   frame();
@@ -2933,6 +2954,7 @@ function start() {
   watch.observe($('scroller'));
 }
 start();
+show('home');
 
 </script>
 </body>

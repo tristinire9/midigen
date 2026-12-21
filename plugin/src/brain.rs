@@ -45,7 +45,7 @@ impl Engine {
         Ok(Self { context, _runtime: runtime })
     }
 
-    fn ask<T: DeserializeOwned>(&self, what: &str, with: String) -> Result<T, String> {
+    pub(crate) fn ask<T: DeserializeOwned>(&self, what: &str, with: String) -> Result<T, String> {
         let text: String = self.context.with(|c| {
             let run = || -> rquickjs::Result<String> { c.globals().get::<_, Object>("midigen")?.get::<_, Function>(what)?.call((with,)) };
             run().catch(&c).map_err(|e| match e {

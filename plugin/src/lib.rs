@@ -1,12 +1,21 @@
 //! Midigen as a VST3 instrument. It makes no sound: it hears the MIDI parts sent to it,
 //! repairs them in the light of each other, and sends them on to the instruments.
+//! Midigen Mix, in the same file, listens to the sound of each track: see `ear.rs`.
+pub mod advice;
 pub mod brain;
+pub mod desk;
+pub mod ear;
+mod export;
+mod fixpage;
+pub mod meter;
+mod mixpage;
 pub mod player;
 pub mod song;
-mod window;
+pub mod window;
 
 use brain::{Job, Shared};
 use crossbeam::channel::Sender;
+use fixpage::FixPage;
 use nice_plug::context::process::SendEventError;
 use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::prelude::*;
@@ -123,7 +132,7 @@ impl Plugin for Midigen {
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
             RepaintNotifier::new(),
             EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
-            window::Window::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
+            window::Window::new(Some(FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()))),
         )
     }
 
@@ -176,5 +185,3 @@ impl Vst3Plugin for Midigen {
     const VST3_CLASS_ID: [u8; 16] = *b"MidigenBandFixer";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Tools];
 }
-
-nice_export_vst3!(Midigen);

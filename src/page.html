@@ -9,7 +9,8 @@
 <body>
 <header>
   <h1>Midigen</h1>
-  <nav><button id="goCreate" type="button" aria-pressed="true">Create</button><button id="goFix" type="button" aria-pressed="false">Fix a MIDI</button></nav>
+  <button id="goHome" type="button">Menu</button>
+  <h2 id="pageName"></h2>
   <span class="grow"></span>
   <button id="play" class="play" type="button">Play</button>
   <label class="tempo">Tempo <input id="bpm" type="number" min="30" max="260" step="1" inputmode="numeric"></label>
@@ -19,7 +20,15 @@
   <button id="export" type="button" class="main">Export</button>
 </header>
 
-<main id="create">
+<main id="home">
+  <h2>What would you like to do?</h2>
+  <nav>
+    <button id="goCreate" type="button"><b>Create</b><span>Type chords and get MIDI parts that sound played.</span></button>
+    <button id="goFix" type="button"><b>Fix a MIDI</b><span>Tidy the timing, pedal and fades of a file you have.</span></button>
+  </nav>
+</main>
+
+<main id="create" hidden>
   <section class="feel" aria-label="Feel">
     <label>Mood <select id="mood"></select></label>
     <label>Groove <select id="groove"></select></label>

@@ -23,7 +23,7 @@ let lastTag = '';
 let lastAt = 0;
 
 const opened = new Set(); // parts showing their extra settings
-let page = 'create';
+let page = 'home';
 const player = makePlayer(() => (page === 'fix' && fixer.playing()) || result);
 const fixer = fixPage({ player, frame: () => { if (!player.playing) frame(); } });
 
@@ -368,14 +368,20 @@ on('saveEach', 'click', async () => {
 // ---- Pages
 function show(to) {
   if (player.playing) toggle();
+  const from = page;
   page = to;
   player.seek(0);
-  for (const [id, name] of [['create', 'goCreate'], ['fix', 'goFix']]) { $(id).hidden = id !== to; $(name).setAttribute('aria-pressed', id === to); }
-  for (const el of ['undo', 'redo']) $(el).hidden = to === 'fix';
-  document.querySelector('.tempo').hidden = to === 'fix';
-  if (to === 'fix') fixer.show(); else { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
-  frame();
+  for (const id of ['home', 'create', 'fix']) $(id).hidden = id !== to;
+  // The bar only holds what the page can use
+  for (const id of ['goHome', 'play', 'export']) $(id).hidden = to === 'home';
+  for (const id of ['undo', 'redo']) $(id).hidden = to !== 'create';
+  document.querySelector('.tempo').hidden = to !== 'create';
+  $('pageName').textContent = { home: '', create: 'Create', fix: 'Fix a MIDI' }[to];
+  if (to === 'fix') fixer.show();
+  if (to === 'create') { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
+  if (to !== 'home') frame(); else if (from !== 'home') $(from === 'fix' ? 'goFix' : 'goCreate').focus({ preventScroll: true });
 }
+on('goHome', 'click', () => show('home'));
 on('goCreate', 'click', () => show('create'));
 on('goFix', 'click', () => show('fix'));
 // Click away from an open Fine-tune panel to close it
@@ -396,7 +402,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 function toggle() {
-  if (page === 'fix' && !fixer.playing()) return;
+  if (page === 'home' || (page === 'fix' && !fixer.playing())) return;
   if (player.playing) player.stop(); else player.play();
   $('play').textContent = player.playing ? 'Stop' : 'Play';
   frame();
@@ -438,3 +444,4 @@ function start() {
   watch.observe($('scroller'));
 }
 start();
+show('home');

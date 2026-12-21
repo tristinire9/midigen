@@ -6,6 +6,8 @@ import { fixBand, GRIDS } from './fix.js';
 import { describe } from './report.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
+import { mixPointers, mixRoles } from './mix.js';
+import { masterSteps, masterGoals } from './master.js';
 
 const PPQ = 960;
 const notes = (l) => l.map(([t, d, p, v]) => ({ t, d, p, v }));
@@ -58,3 +60,9 @@ export function save(json) {
   const s = JSON.parse(json);
   return JSON.stringify([...songFile({ ...s, ppq: PPQ, parts: s.parts.map((p) => ({ ...p, notes: notes(p.notes), cc: cc(p.cc) })) })]);
 }
+
+// The Mix and Master pages, which the plug-in only shows inside Studio One
+export const mix = (json) => mixPointers(json);
+export const master = (json) => masterSteps(json);
+export const roles = () => mixRoles();
+export const goals = () => masterGoals();

@@ -11,6 +11,7 @@ async function join(files) {
     const code = await src(`${f}.js`);
     const names = [...code.matchAll(/^export (?:const|let|(?:async )?function) ([\w$]+)/gm)].map((m) => m[1]);
     if (names.length !== (code.match(/^export /gm) ?? []).length) throw new Error(`${f}.js exports something the build can't name`);
+    if (/^import \{[^}]* as /m.test(code)) throw new Error(`${f}.js renames an import, which the build can't join`);
     const body = code
       .replace(/^import (\{[^}]*\}) from '\.\/(\w+)\.js';$/gm, 'const $1 = $2Module;')
       .replace(/^export /gm, '');
@@ -21,7 +22,7 @@ async function join(files) {
 }
 
 /** The script inside the Studio One plug-in, which runs it without a browser. */
-export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
+export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'mix', 'master', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
 
 export async function build() {
   const js = await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'zip', 'audio', 'ui', 'fixpage', 'app']);
