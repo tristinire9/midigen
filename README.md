@@ -1,6 +1,6 @@
 # Midigen
 
-A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time.
+A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time. Inside Studio One it also gives mixing pointers and guides you through a master.
 
 ## Get it
 
@@ -15,6 +15,8 @@ Every change to the app builds fresh installers: on GitHub, open **Actions**, th
 The installers aren't signed with a paid certificate, so Windows and Mac warn you the first time. On Windows choose **More info**, then **Run anyway**. On Mac, allow it in **System Settings › Privacy & Security**.
 
 `midigen.html` is the same app in one file, for any browser.
+
+Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** takes you back.
 
 ## Create
 
@@ -35,11 +37,16 @@ Drop in a file and say what each instrument is. Midigen:
 
 Everything else in the file is kept as it was. Compare **Fixed** with **Original** before you export.
 
-## The Studio One plug-in
+## The Studio One plug-ins
 
-The same repair, inside your song. It's a VST3 instrument that makes no sound: MIDI tracks go in, and the fixed parts come out to your instruments.
+`Midigen.vst3` holds two plug-ins:
 
-**It hasn't been run in Studio One yet.** It passes tests in a VST3 host written for it, which plays a band through the built plug-in, on Windows, Mac and Linux. The steps below come from how Studio One routes other plug-ins, so menus may differ.
+- **Midigen**, an instrument, runs the same repair inside your song. It makes no sound: MIDI tracks go in, and the fixed parts come out to your instruments.
+- **Midigen Mix**, an effect, goes on tracks and on the main output. It leaves the sound alone and listens, for the Mix and Master pages.
+
+Either window has the menu. Mix and Master are only there in Studio One (called Fender Studio Pro since 2026), because they rely on what it tells plug-ins about each channel.
+
+**Neither has been run in Studio One yet.** They pass tests in a VST3 host written for them, which plays a band through the built plug-ins and answers as Studio One would, on Windows, Mac and Linux. The steps below come from how Studio One routes other plug-ins, so menus may differ.
 
 ### Install
 
@@ -63,8 +70,27 @@ It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.ap
 
 Prefer files? **Save fixed MIDI** writes one file with a track per part, to drag onto your tracks. **Open a MIDI file** works too, without step 2.
 
+### Mix
+
+1. Drag **Midigen Mix** from Effects to the end of each track's inserts, after its EQ and compressor.
+2. Play the song through once.
+3. Open any Midigen window, choose **Mix**, and select tracks in Studio One. The page follows your selection. Untick **Follow Studio One's selection** to pick them by hand.
+
+Each track shows its loudness, peaks, punch, range, fader and tone, then pointers on level, EQ, compression, peaks and stereo, most important first. It also says which tracks compete for the same frequencies. If it has guessed an instrument wrong, correct it at the top right of the track.
+
+Made changes? Play the song again and the numbers follow. **Measure again** starts from nothing.
+
+### Master
+
+1. Drag **Midigen Mix** onto the Main channel, in the **Post** section, after everything else.
+2. Play the song through, and choose **Master** in any Midigen window.
+3. Pick a loudness to aim for, then work down the ten steps. Each one says how to do it and, where it can be measured, whether it looks good. Tick them off as you go; the ticks are saved with your song.
+
+The pointers are places to start, not rules. [docs/mix.md](docs/mix.md) says which come from research and which are common practice.
+
 ### Good to know
 
+- What Midigen Mix heard isn't saved with the song, so play it through after opening one. Your ticks and instrument choices are saved.
 - Edit a track and play that stretch again, and Midigen listens again. Soloing one part doesn't lose the others. What it heard is saved with your song.
 - Short notes stay short: only held notes get swells and slurs. Midigen goes by the lengths in your MIDI, so for spiccato, staccato or pizzicato pick that sound in your instrument too.
 - **Fades** go out on CC 11. If your instrument doesn't respond, try CC 1 under **Fine-tune**: many orchestral libraries use the mod wheel.
@@ -98,7 +124,8 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/fix.js` | `fixBand(players, opts)`: repairs parts together |
 | `src/shape.js` | Fades, slurs, breaths and strums |
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
+| `src/mix.js`, `src/master.js` | Mixing pointers and the steps of a master |
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/fixpage.js` | The two pages |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` draws. `tests/host.rs` loads it as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `fixpage.rs` and `mixpage.rs` the pages. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
