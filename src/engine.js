@@ -370,6 +370,10 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
     const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : pulse * 2;
     for (const h of placed(gridHits(step, c.s, c.e), c, step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
     if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+  } else if (style === 'short') {
+    // Off the string: about half of each step sounds, and never long enough to swell
+    const step = [pulse, 0.5, 0.25][density];
+    for (const h of placed(gridHits(step, c.s, c.e), c, step)) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
   } else if (style === 'comp' || style === 'strum') {
     const swap = density === 2 ? beat.comp.replace(/\.\./g, '.x').replace(/--/g, '-x') : beat.comp;
     let hits = patternHits(swap, c.s, c.e);

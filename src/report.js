@@ -19,7 +19,7 @@ export function describe(r, { count, amount }) {
   }
   const f = r.shape;
   if (f) {
-    const did = [f.swells && 'fades and swells added', f.joined && `${s(f.joined, 'note')} joined into slurs`, f.breaths && `${s(f.breaths, 'breath')} added`, f.strums && `${s(f.strums, 'chord')} strummed`].filter(Boolean);
+    const did = [f.short && f.swells && `${s(f.short, 'short note')} kept short and level`, f.swells && 'fades and swells added', f.joined && `${s(f.joined, 'note')} joined into slurs`, f.breaths && `${s(f.breaths, 'breath')} added`, f.strums && `${s(f.strums, 'chord')} strummed`].filter(Boolean);
     if (did.length) out.push(`${did.join('; ').replace(/^./, (c) => c.toUpperCase())}.`);
     if (f.kept) out.push('It already had fades of its own, so those are kept.');
   }

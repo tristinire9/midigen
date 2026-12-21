@@ -27,11 +27,50 @@ test('joined notes dip instead of dying away', () => {
   assert.equal(report.joined, 1);
 });
 
+test('short notes stay short and level, and only the long ones around them swell', () => {
+  for (const inst of ['strings', 'wind', 'brass']) for (const [d, gap] of [[120, 130], [190, 60], [250, 90], [300, 200], [400, 600]]) {
+    const part = line(...Array.from({ length: 8 }, (_, i) => [d, gap, 60 + i]));
+    const { notes, curve, report } = shapePart(part, opts(inst, 8 * (d + gap)));
+    assert.deepEqual(notes.map((n) => n.d), part.map((n) => n.d), `${inst} ${d} on, ${gap} off`);
+    assert.equal(report.short, 8);
+    for (const n of notes) {
+      const v = [0, 0.3, 0.6, 0.95].map((x) => db(curve, n.t + d * x));
+      assert.ok(Math.max(...v) - Math.min(...v) < 0.5, `${inst} ${d}/${gap} moves within a note`);
+    }
+  }
+  const mixed = line([150, 150, 60], [150, 150, 62], [2000, 20, 64], [2000, 500, 65], [150, 150, 60]);
+  const { notes, curve, report } = shapePart(mixed, opts('strings', 5500));
+  assert.deepEqual([report.short, report.joined], [3, 1]);
+  assert.deepEqual([0, 1, 4].map((i) => notes[i].d), [150, 150, 150]);
+  assert.ok(db(curve, notes[3].t + 1950) < db(curve, notes[3].t + 800) - 3);
+  assert.ok(curve.every((e, i) => !i || e.t > curve[i - 1].t));
+});
+
+test('accents on short notes are there from the start of the note', () => {
+  const part = line(...Array.from({ length: 8 }, (_, i) => [120, 130, 60 + i])).map((n, i) => ({ ...n, v: i % 4 ? 70 : 110 }));
+  const { curve } = shapePart(part, opts('strings', 2000));
+  assert.ok(db(curve, part[4].t) > db(curve, part[3].t + 100) + 1.5);
+});
+
+test('a generated short string part is short, and fixing it keeps it so', () => {
+  for (const density of [0, 1, 2]) {
+    const s = { ...starterSong('lofi'), parts: [newPart('strings', 1, { style: 'short', density })] };
+    const made = generate(s);
+    const sec = (d) => (d / 480) * (60 / s.bpm);
+    const notes = made.parts[0].notes;
+    assert.ok(notes.length > 10 && notes.every((n) => sec(n.d) < 0.4), `${Math.max(...notes.map((n) => sec(n.d)))}`);
+    const ms = 1000 * sec(1);
+    const [r] = fixBand([{ notes, cc: [], inst: 'strings', fades: 1 }], { amount: 80, pedal: true, ppq: 480, length: made.length, msPerTick: () => ms });
+    assert.equal(r.report.shape.joined, 0);
+    assert.ok(r.notes.every((n) => n.d * ms < 420));
+  }
+});
+
 test('strength scales the fades, and none leaves the part alone', () => {
   const part = line([2000, 1000, 67], [2000, 0, 69]);
   const low = (amount) => Math.min(...shapePart(part, opts('strings', 6000, { amount })).curve.map((e) => e.v));
   assert.ok(low(1.5) < low(1) && low(1) < low(0.5));
-  assert.deepEqual(shapePart(part, opts('strings', 6000, { amount: 0 })), { notes: part, curve: [], report: { joined: 0, breaths: 0, strums: 0 } });
+  assert.deepEqual(shapePart(part, opts('strings', 6000, { amount: 0 })), { notes: part, curve: [], report: { joined: 0, breaths: 0, strums: 0, short: 0 } });
 });
 
 test('a tune over a held chord does not pump it', () => {

@@ -75,6 +75,9 @@ export const FADES = {
   pad: { joined: [-3, -1.6, -0.6, 0, 0, 0, -0.4, -0.9, -1.4, -2], last: [-3, -1.6, -0.6, 0, 0, -0.4, -1.2, -2.4, -4, -6], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1.5] },
   organ: { joined: [0, 0], last: [0, 0], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1] },
 };
+// Bowed and blown notes held for less than `share` of the time to the next, and under `ms`, are played
+// detached. Under `quick` ms every note is short, and a gap over `gap` ms is enough. All of these stay level instead of swelling.
+export const SHORT = { quick: 250, gap: 30, ms: 600, share: 0.75 };
 // ms from string to string, and how much that varies from one strum to the next (as a log)
 export const STRUM = { perString: 7.6, spread: 0.45 };
 

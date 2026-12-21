@@ -46,6 +46,7 @@ A piano note is settled the moment it's struck. A bowed or blown note isn't, whi
 | A long string note into another | Dips about 2.5 dB, then leans into the next | The same curve, and the notes overlap by 30 ms so samplers play a slur |
 | Long wind notes | Flatter, about 1 dB of movement, fading 4 to 5 dB before a rest | The same curve |
 | Long brass notes | Nothing in common when joined; fade about 6 dB before a rest | Level, then the fade |
+| Short notes | Between the two sets of takes: 31 to 46% of string notes, 54 to 57% on winds, 37 to 52% on brass, often several in a row. No swell in common | Left as short as they were written, and level. Accents apply from the start of the note |
 | The last note of a phrase | Softer: 4 dB on strings, 2.6 on winds, 1.5 on brass | The same |
 | Time between breaths | Nine phrases in ten are under 6 s on brass, 7 s on winds, with some past 13 s | A breath is added after 8.5 s on brass and 13 s on winds, in one-note lines |
 | Gap between strings in a strum | 7.6 ms (5 to 11), much the same at any tempo | The same, for chords that were blocked |
@@ -54,6 +55,8 @@ A piano note is settled the moment it's struck. A bowed or blown note isn't, whi
 Two common tips didn't hold up, so they aren't used: these players didn't reliably get louder as they went higher, and guitar upstrokes had as many strings as downstrokes.
 
 The curves were then checked against 14 takes that weren't used to make them. The average shape came out the same for strings and winds. But a single note is up to the player: the curve explains only a little of how any one note really moved (correlation 0.3 for strings and winds, 0.1 for brass). So it's a believable starting point, not a copy of a performance, and riding the controller yourself is still better. If a part already has moves on CC 1, 2, 7 or 11, Midigen leaves them alone.
+
+A note counts as short under a quarter of a second, or under 0.6 seconds if it's let go before three quarters of the way to the next. Notes with a clear gap after them, 30 ms for the quickest, are never joined into slurs. That dividing line is judgement: the recordings show short and long notes, but not what the player meant.
 
 Not measured, only judgement: the slow bloom on pads, the gentle phrase swell on organ, letting go 25 ms early before a repeated note, and strums getting a little softer string by string.
 

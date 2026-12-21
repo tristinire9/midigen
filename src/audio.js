@@ -52,11 +52,14 @@ function tone(out, sound, note, at, dur, { curve, tps }) {
   // Harder notes are brighter as well as louder
   filter.frequency.setValueAtTime(Math.min(16000, hz * S.cut * (0.3 + 1.2 * (note.v / 127))), at);
   if (S.sweep) filter.frequency.setTargetAtTime(Math.max(120, hz * 1.5), at, S.d / 3);
+  // A short note is bitten, not eased in, and stops sooner
+  const a = Math.min(S.a, Math.max(0.02, dur * 0.3));
+  const r = Math.min(S.r, Math.max(0.12, dur));
   amp.gain.setValueAtTime(0, at);
-  amp.gain.linearRampToValueAtTime(peak, at + S.a);
-  amp.gain.setTargetAtTime(peak * S.s, at + S.a, S.d / 2.5);
-  const off = at + Math.max(dur, S.a);
-  amp.gain.setTargetAtTime(0, off, S.r / 3);
+  amp.gain.linearRampToValueAtTime(peak, at + a);
+  amp.gain.setTargetAtTime(peak * S.s, at + a, S.d / 2.5);
+  const off = at + Math.max(dur, a);
+  amp.gain.setTargetAtTime(0, off, r / 3);
   for (const [type, ratio, level] of S.osc) {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
@@ -65,7 +68,7 @@ function tone(out, sound, note, at, dur, { curve, tps }) {
     g.gain.value = level;
     o.connect(g).connect(filter);
     o.start(at);
-    o.stop(off + S.r * 2);
+    o.stop(off + r * 2);
   }
   filter.connect(amp).connect(out);
 }

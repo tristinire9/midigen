@@ -17,7 +17,7 @@ def notes(b):
             out.append((sec(3), sec(4)))
     return sorted(out)
 
-shapes, seen = {}, set()
+shapes, short, seen = {}, {}, set()
 for path in sorted(glob.glob(os.path.join(sys.argv[1], '*'))):
     for r in tfr.records(path):
         e = tfr.example(r, SKIP)
@@ -26,10 +26,15 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], '*'))):
         seen.add(take)
         loud = np.convolve(e['loudness_db'], np.ones(13) / 13, 'same')  # 250 a second
         n = notes(e['sequence'][0])
+        family = FAMILY[os.path.basename(path).split('-')[0]]
         for (a, b), (c, _) in zip(n, n[1:]):
+            brief = b - a < 0.25 or (b - a < 0.6 and b - a < (c - a) * 0.75)
+            w = loud[int(a * 250):int(a * 250) + 100]
+            short.setdefault(family, []).append((brief, [x.mean() for x in np.array_split(w - np.percentile(w, 80), 8)] if brief and len(w) == 100 else None))
             s = loud[int(a * 250):int(b * 250)]
             if b - a < 0.8 or np.percentile(s, 80) < np.percentile(loud, 90) - 25: continue
             q = np.array([x.mean() for x in np.array_split(s, 10)])
-            shapes.setdefault((FAMILY[os.path.basename(path).split('-')[0]], 'last' if c - b > 0.15 else 'joined'), []).append(q - np.percentile(q, 80))
+            shapes.setdefault((family, 'last' if c - b > 0.15 else 'joined'), []).append(q - np.percentile(q, 80))
 print(len(seen), 'takes')
 for k, v in sorted(shapes.items()): print(*k, len(v), 'notes', np.median(v, 0))
+for k, v in sorted(short.items()): print(k, f'{np.mean([b for b, _ in v]):.0%} of notes short; the 0.4 s from their start', np.median([s for _, s in v if s], 0))

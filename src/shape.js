@@ -1,5 +1,5 @@
 // Shapes a part the way its instrument is played: fades and swells, joins, breaths and strums.
-import { FADES, STRUM, gauss } from './feel.js';
+import { FADES, SHORT, STRUM, gauss } from './feel.js';
 import { INSTRUMENTS } from './presets.js';
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -24,19 +24,19 @@ export function levelAt(curve, t) {
 
 /**
  * notes: [{ t, d, p, v }] in ticks, sorted. opts: { inst, amount (1 is as measured), ppq, length, msPerTick(t) }.
- * Returns { notes, curve: [{ t, v }], report: { joined, breaths, strums } }; curve is empty
+ * Returns { notes, curve: [{ t, v }], report: { joined, breaths, strums, short } }; curve is empty
  * for instruments whose loudness is settled as each note is struck.
  */
 export function shapePart(notes, opts) {
   const I = INSTRUMENTS[opts.inst];
   const amount = opts.amount ?? 1;
-  const report = { joined: 0, breaths: 0, strums: 0 };
+  const report = { joined: 0, breaths: 0, strums: 0, short: 0 };
   if (!amount || !notes.length || I.drums) return { notes, curve: [], report };
   const list = notes.map((n) => ({ ...n })).sort((a, b) => a.t - b.t || a.p - b.p);
   const F = FADES[I.fade];
   if (opts.inst === 'guitar') strum(list, opts, report);
   if (I.bass || F) lengths(list, F, opts, report);
-  return { notes: list, curve: F ? fades(list, F, amount, opts) : [], report };
+  return { notes: list, curve: F ? fades(list, F, amount, opts, report) : [], report };
 }
 
 const chordsOf = (list, near) => {
@@ -44,6 +44,9 @@ const chordsOf = (list, near) => {
   for (const n of list) { const g = out.at(-1); if (g && n.t - g[0].t <= near(n.t)) g.push(n); else out.push([n]); }
   return out;
 };
+
+// Short on purpose: cut off well before the next note. Decided on the lengths as written.
+const detached = (d, step) => (d < SHORT.quick && step - d > SHORT.gap) || (d < SHORT.ms && d < step * SHORT.share);
 
 // Blocked chords become strums. Hands swing down on the beat and up between, string by string.
 function strum(list, { ppq, msPerTick, rand = Math.random }, report) {
@@ -86,7 +89,7 @@ function lengths(list, F, { length, msPerTick }, report) {
       if (again) {
         // The same note again has to be let go first, or it won't speak
         if (n.d * ms > 90 && gapTo(n) < 25 && gapTo(n) > -40) n.d = Math.max(1, Math.round(next[0].t - n.t - 25 / ms));
-      } else if (F?.join && n.d * ms > 180 && gapTo(n) < F.join && gapTo(n) > -30) {
+      } else if (F?.join && n.d * ms > 180 && !detached(n.d * ms, (next[0].t - n.t) * ms) && gapTo(n) < F.join && gapTo(n) > -30) {
         // Overlapping is what tells a sampled instrument to play a slur
         const d = Math.min(length - n.t, Math.round(next[0].t - n.t + 30 / ms));
         if (d !== n.d) { n.d = d; report.joined++; }
@@ -105,14 +108,14 @@ function lengths(list, F, { length, msPerTick }, report) {
   });
 }
 
-function fades(list, F, amount, { length, msPerTick, ppq }) {
+function fades(list, F, amount, { length, msPerTick, ppq }, report) {
   // A new shape begins when most of what's sounding is new, so a tune over a held chord doesn't pump it
   const groups = chordsOf(list, (t) => Math.min(60 / msPerTick(t), ppq / 8));
   const segs = [];
   let held = [];
   for (const g of groups) {
     held = held.filter((n) => n.t + n.d > g[0].t + 80 / msPerTick(n.t));
-    if (g.length >= held.length) segs.push({ a: g[0].t, b: 0, v: Math.max(...g.map((n) => n.v)) });
+    if (g.length >= held.length) segs.push({ a: g[0].t, b: 0, count: g.length, v: Math.max(...g.map((n) => n.v)) });
     held.push(...g);
     segs.at(-1).b = Math.max(segs.at(-1).b, ...held.map((n) => n.t + n.d));
   }
@@ -128,8 +131,12 @@ function fades(list, F, amount, { length, msPerTick, ppq }) {
   };
   segs.forEach((s, i) => {
     const next = segs[i + 1]?.a ?? Infinity;
-    s.rest = (next - s.b) * msPerTick(s.a) > 150;
-    s.b = s.rest ? s.b : next;
+    const ms = msPerTick(s.a);
+    const long = (s.b - s.a) * ms;
+    s.rest = (next - s.b) * ms > 150;
+    s.apart = detached(long, (next - s.a) * ms);
+    if (s.apart || long < SHORT.quick) report.short += s.count;
+    s.b = s.rest || s.apart ? s.b : next;
     phrase.push(s);
     if (s.rest) close();
   });
@@ -138,14 +145,15 @@ function fades(list, F, amount, { length, msPerTick, ppq }) {
   let db = null;
   segs.forEach((s) => {
     const ms = msPerTick(s.a);
-    const deep = clamp(((s.b - s.a) * ms - 250) / 350, 0, 1); // short notes are over before they can swell
+    // Short notes stay level: they're over before they can swell
+    const deep = s.apart ? 0 : clamp(((s.b - s.a) * ms - SHORT.quick) / (SHORT.ms - SHORT.quick), 0, 1);
     const points = s.rest ? F.last : F.joined;
     const want = (t) => (s.level + at(points, (t - s.a) / (s.b - s.a)) * deep) * amount;
     const step = Math.max(1, Math.round(20 / ms));
-    if (db === null) { db = want(s.a); put(Math.max(0, s.a - (curve.length ? Math.round(30 / ms) : s.a)), toValue(db)); }
+    if (db === null) { db = want(s.a); put(curve.length ? Math.max(curve.at(-1).t + 1, s.a - Math.round(30 / ms)) : 0, toValue(db)); }
     // Eased, so the join between two notes is a lean and not a step
     for (let t = s.a; t < s.b; t += step) { db += (want(t) - db) * 0.35; put(t, toValue(db)); }
-    if (s.rest) db = null; // the hall carries the end of the note; the next starts fresh
+    if (s.rest || s.apart) db = null; // the hall carries the end of the note; the next starts fresh
   });
   put(Math.max(length, curve.at(-1).t + 1), REST);
   return curve;

@@ -22,6 +22,7 @@ export const INSTRUMENTS = {
 export const STYLES = {
   hold: 'Sustained chords',
   pulse: 'Block chords on the beat',
+  short: 'Short, detached notes',
   comp: 'Rhythmic comping',
   ballad: 'Ballad, left and right hand',
   stride: 'Stride, bass then chord',
@@ -38,7 +39,7 @@ export const STYLES = {
   walking: 'Walking line',
   kit: 'Follow the beat',
 };
-const CHORDAL = ['hold', 'pulse', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'melody'];
+const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'melody'];
 const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking'];
 export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? ['kit'] : INSTRUMENTS[inst].bass ? BASS : CHORDAL);
 

@@ -66,6 +66,7 @@ Prefer files? **Save fixed MIDI** writes one file with a track per part, to drag
 ### Good to know
 
 - Edit a track and play that stretch again, and Midigen listens again. Soloing one part doesn't lose the others. What it heard is saved with your song.
+- Short notes stay short: only held notes get swells and slurs. Midigen goes by the lengths in your MIDI, so for spiccato, staccato or pizzicato pick that sound in your instrument too.
 - **Fades** go out on CC 11. If your instrument doesn't respond, try CC 1 under **Fine-tune**: many orchestral libraries use the mod wheel.
 - If the pedal or fades don't reach your instrument live, use **Save fixed MIDI**. Not every DAW passes controllers on from a VST3 plug-in.
 - Some samples speak late, soft strings most of all. Under **More**, **Sound starts late by** sends that part's notes sooner to make up for it.
