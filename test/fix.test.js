@@ -4,7 +4,7 @@ import { generate, starterSong, newPart, rng } from '../src/engine.js';
 import { gauss } from '../src/feel.js';
 import { toMidi, rewriteMidi } from '../src/midi.js';
 import { readMidi, guessInstrument } from '../src/read.js';
-import { fixPart, harmonyChanges, pedalMoves } from '../src/fix.js';
+import { fixPart, fixBand, harmonyChanges, pedalMoves } from '../src/fix.js';
 
 const sd = (a) => { const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / a.length); };
 const song = (inst, style, over = {}) => ({ ...starterSong('lateNight'), bpm: 90, groove: 'straight', swing: 50, mood: 'happy', ...over, parts: [newPart(inst, 1, { style, density: 1 })] });
@@ -102,4 +102,76 @@ test('pedal: added, cleared, retimed and never left down', () => {
   const fine = run(part.cc);
   assert.ok(fine.r.report.pedal.retimed + fine.r.report.pedal.muddy <= 2, JSON.stringify(fine.r.report.pedal));
   assert.equal(fixPart(part.notes, part.cc, opts(f, ms, 'bass')).cc, null);
+});
+
+const trio = (over = {}) => {
+  const s = { ...starterSong('lofi'), bpm: 90, groove: 'straight', swing: 50, beat: 'pop', mood: 'happy', ...over, parts: [newPart('piano', 1, { style: 'comp' }), newPart('bass', 2), newPart('drums', 3)] };
+  s.chords = [...s.chords, ...s.chords];
+  const f = readMidi(toMidi(generate(s)));
+  return { f, ms: 60000 / s.bpm / f.ppq, names: ['piano', 'bass', 'drums'] };
+};
+// How far apart notes meant to land together are, across parts, in ms
+const apart = (parts, ms) => {
+  const at = new Map();
+  parts.forEach((notes, i) => { for (const n of notes) { const k = Math.round(n.t / 120); if (!at.has(k)) at.set(k, new Map()); const m = at.get(k); m.set(i, Math.min(m.get(i) ?? Infinity, n.t)); } });
+  const gaps = [];
+  for (const m of at.values()) { const t = [...m.values()]; if (t.length > 1) gaps.push((Math.max(...t) - Math.min(...t)) * ms); }
+  return gaps.reduce((a, b) => a + b, 0) / gaps.length;
+};
+
+test('a band is tightened together, better than part by part', () => {
+  let raw = 0; let alone = 0; let band = 0; let leftBand = 0;
+  for (let seed = 1; seed <= 8; seed++) {
+    const { f, ms, names } = trio({ seed });
+    const bad = f.parts.map((p, i) => sloppy(p.notes, ms, 28, seed * 10 + i));
+    const o = opts(f, ms, null);
+    const fixed = fixBand(bad.map((notes, i) => ({ notes, cc: [], inst: names[i] })), o);
+    assert.ok(fixed.every((r) => !r.report.free));
+    raw += apart(bad, ms);
+    alone += apart(bad.map((notes, i) => fixPart(notes, [], { ...o, inst: names[i] }).notes), ms);
+    band += apart(fixed.map((r) => r.notes), ms);
+    leftBand += fixed.reduce((s, r) => s + r.report.after, 0) / 3;
+  }
+  assert.ok(band < alone * 0.85 && band < raw * 0.5, `raw ${raw / 8}, alone ${alone / 8}, band ${band / 8}`);
+  assert.ok(leftBand / 8 > 4, `still human: ${leftBand / 8}`);
+});
+
+test('a player who sits behind the band on purpose still does', () => {
+  const { f, ms, names } = trio();
+  const late = f.parts.map((p, i) => ({ inst: names[i], cc: [], notes: p.notes.map((n) => ({ ...n, t: Math.max(0, n.t + (i === 1 ? Math.round(11 / ms) : 0)) })) }));
+  const out = fixBand(late, opts(f, ms, null));
+  const lean = (r) => { const o = r.notes.map((n) => (n.t - Math.round(n.t / 120) * 120) * ms).sort((a, b) => a - b); return o[o.length >> 1]; };
+  assert.ok(lean(out[1]) - lean(out[2]) > 4, `${lean(out[1])} against ${lean(out[2])}`);
+});
+
+test('a band drifting together is left drifting; one player slipping is not', () => {
+  const { f, ms, names } = trio({ human: 0 });
+  const wave = (t) => Math.round((14 * Math.sin((t / f.length) * Math.PI * 2)) / ms);
+  const parts = f.parts.map((p, i) => ({ inst: names[i], cc: [], notes: p.notes.map((n) => ({ ...n, t: Math.max(0, n.t + wave(n.t)) })) }));
+  const slip = parts[0].notes.find((n) => n.t > 4000); const when = slip.t;
+  for (const n of parts[0].notes) if (Math.abs(n.t - when) < 30) n.t += Math.round(45 / ms);
+  const out = fixBand(parts, opts(f, ms, null));
+  const drum = out[2].notes.filter((n) => Math.abs(n.t / f.length - 0.25) < 0.04).map((n) => (n.t - Math.round(n.t / 120) * 120) * ms);
+  assert.ok(drum.reduce((a, b) => a + b, 0) / drum.length > 6);
+  assert.ok(Math.abs(Math.min(...out[0].notes.map((n) => Math.abs(n.t - when)))) * ms < 16);
+});
+
+test('with no click, the others close up to the drummer', () => {
+  const r = rng(4); let t = 0; const hits = Array.from({ length: 60 }, () => (t += 190 + Math.round(r() * 240)));
+  const drums = hits.map((x) => ({ t: x, d: 60, p: 36, v: 100 }));
+  const bass = hits.map((x) => ({ t: x + Math.round((r() - 0.5) * 80), d: 100, p: 40, v: 80 }));
+  const out = fixBand([{ notes: bass, cc: [], inst: 'bass' }, { notes: drums, cc: [], inst: 'drums' }], opts({ ppq: 480, length: t + 400 }, 1.1, null));
+  assert.ok(out[0].report.free);
+  assert.deepEqual(out[1].notes.map((n) => n.t), hits);
+  const gap = (l) => l.reduce((s, n, i) => s + Math.abs(n.t - hits[i]), 0) / l.length;
+  assert.ok(gap(out[0].notes) < gap(bass) * 0.6, `${gap(bass)} to ${gap(out[0].notes)}`);
+});
+
+test('the pedal follows the bass when the piano alone would not show the change', () => {
+  const held = [0, 1, 2, 3].flatMap((b) => [60, 64, 67].map((p) => ({ t: b * 1920, d: 1800, p, v: 70 })));
+  const bass = [36, 33, 29, 36].map((p, b) => ({ t: b * 1920, d: 1800, p, v: 80 }));
+  const o = opts({ ppq: 480, length: 7680 }, 1.4, null, { bar: 1920 });
+  const run = (...more) => fixBand([{ notes: held, cc: [], inst: 'piano' }, ...more], o)[0].report.pedal.added;
+  assert.equal(run(), 1);
+  assert.equal(run({ notes: bass, cc: [], inst: 'bass' }), 4);
 });

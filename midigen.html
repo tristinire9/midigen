@@ -1423,11 +1423,12 @@ const sd = (a) => { const m = mean(a); return Math.sqrt(mean(a.map((x) => (x - m
 const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1] ?? 0;
 
 // loose: ms of natural variation to leave in. chord: ms a chord may be spread over. one: plays one note at a time.
+// lead: how much the band listens to this player for time.
 const PLAYER = {
-  piano: { loose: 9, chord: 34 }, epiano: { loose: 9, chord: 34 }, organ: { loose: 9, chord: 30 },
-  guitar: { loose: 10, chord: 65 }, strings: { loose: 14, chord: 40 }, pad: { loose: 14, chord: 40 },
-  pluck: { loose: 7, chord: 25 }, lead: { loose: 9, chord: 20, one: true },
-  bass: { loose: 8, chord: 15, one: true }, synthbass: { loose: 7, chord: 15, one: true }, drums: { loose: 9, chord: 22 },
+  piano: { loose: 9, chord: 34, lead: 1 }, epiano: { loose: 9, chord: 34, lead: 1 }, organ: { loose: 9, chord: 30, lead: 1 },
+  guitar: { loose: 10, chord: 65, lead: 1 }, strings: { loose: 14, chord: 40, lead: 1 }, pad: { loose: 14, chord: 40, lead: 1 },
+  pluck: { loose: 7, chord: 25, lead: 1 }, lead: { loose: 9, chord: 20, one: true, lead: 1 },
+  bass: { loose: 8, chord: 15, one: true, lead: 1.6 }, synthbass: { loose: 7, chord: 15, one: true, lead: 1.6 }, drums: { loose: 9, chord: 22, lead: 2 },
 };
 
 /** Where notes may belong within a beat, as shares of a quarter note. */
@@ -1456,17 +1457,65 @@ function findGrid(times, ppq) {
 }
 
 /**
- * notes, cc: as readMidi gives them. opts: { inst, amount 0-100, pedal: bool,
- * grid: 'auto' or a key of GRIDS, pedalIn, pedalOut: { cc, on, off, smooth }, ppq,
- * length, msPerTick(t), bar (in ticks) }.
- * Returns { notes, cc (null when the pedal was left alone), moves, report }.
+ * Repairs parts that play together, each in the light of the others.
+ *
+ * players: [{ notes, cc, inst, pedal }], as readMidi gives notes and cc.
+ * opts: { amount 0-100, pedal: bool, grid: 'auto' or a key of GRIDS, pedalIn,
+ * pedalOut: { cc, on, off, smooth }, ppq, length, msPerTick(t), bar (in ticks) }.
+ * Returns one { notes, cc (null when the pedal was left alone), moves, report, heard } per player.
+ *
+ * What the parts share: the rhythm they line up to, how far the whole band sits from the
+ * beat, its slow drift, and the harmony the pedal follows. What stays each player's own:
+ * their lean against the band, and the small differences from note to note.
  */
-function fixPart(notes, cc, opts) {
-  const { inst, amount, ppq, length, msPerTick } = opts;
-  const P = PLAYER[inst];
-  const share = amount / 100;
-  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null };
+function fixBand(players, opts) {
+  const { ppq, length, msPerTick } = opts;
+  const share = opts.amount / 100;
+  const band = players.map((p, i) => gather(p, i, opts));
+  const auto = !opts.grid || opts.grid === 'auto';
+  const times = band.flatMap((b) => b.groups.map((g) => g.at));
+  const together = auto ? findGrid(times, ppq) : { id: opts.grid, points: GRIDS[opts.grid], fit: 0 };
+  for (const b of band) {
+    const own = auto ? findGrid(b.groups.map((g) => g.at), ppq) : together;
+    // Too few notes, or too rough, to show its own rhythm: take the band's
+    b.grid = b.groups.length > 7 && own.fit <= 0.8 ? own : together;
+    b.lost = auto && b.groups.length > 7 && own.fit > 0.8;
+  }
+  // Nobody is following the file's tempo
+  const free = auto && times.length > 7 && together.fit > 0.8 && band.every((b) => b.lost || b.groups.length < 8);
 
+  for (const b of band) line(b, auto, opts);
+  const mains = band.flatMap((b) => b.main).sort((x, y) => x.at - y.at);
+  const bandLag = median(mains.map((g) => g.off));
+  for (const b of band) {
+    b.lag = b.main.length > 3 ? median(b.main.map((g) => g.off)) : bandLag;
+    b.report.before = sd(b.main.map((g) => g.off));
+    b.report.grid = b.grid;
+    b.report.free = free;
+    b.report.stiff = b.main.length >= 8 && b.report.before < 1.5 && Math.abs(b.lag) < 2;
+    b.flat = b.report.flat = b.report.stiff && sd(b.list.map((n) => n.v)) < 4;
+  }
+
+  if (free) follow(band, share);
+  else {
+    drifts(mains, band, ppq * 2);
+    for (const b of band) aim(b, bandLag);
+    agree(mains, band);
+    for (const b of band) for (const g of b.main) g.shift = ((g.want - g.off) * share) / g.ms;
+  }
+  for (const b of band) place(b, opts, share);
+
+  // The bass says where the harmony moves, so the pedal listens to it as well as its own part
+  const roots = band.filter((b) => INSTRUMENTS[b.inst].bass).flatMap((b) => b.list);
+  return band.map((b) => finish(b, roots, opts));
+}
+
+/** Repairs one part on its own: fixBand with a band of one. opts also has inst. */
+const fixPart = (notes, cc, opts) => fixBand([{ notes, cc, inst: opts.inst, pedal: opts.pedal }], opts)[0];
+
+function gather({ notes, cc, inst, pedal = true }, index, { ppq, msPerTick, amount }) {
+  const P = PLAYER[inst];
+  const report = { moved: 0, worst: 0, doubles: 0, before: 0, after: 0, grid: null, free: false, stiff: false, pedal: null };
   // A key that bounced: the same note again within 30 ms, and quieter
   const lastOf = new Map();
   let list = [...notes].sort((a, b) => a.t - b.t || a.p - b.p).map((n) => ({ ...n, was: n.t }));
@@ -1476,79 +1525,116 @@ function fixPart(notes, cc, opts) {
     lastOf.set(n.p, n);
     return true;
   });
-
   // Notes struck together are one event, and move as one
   const groups = [];
   for (const n of list) {
     const g = groups.at(-1);
     const reach = Math.min(ppq / 8, (inst === 'guitar' ? 90 : 55) / msPerTick(n.t));
-    if (g && n.t - g.notes[0].t <= reach) g.notes.push(n); else groups.push({ notes: [n] });
+    if (g && n.t - g.notes[0].t <= reach) g.notes.push(n); else groups.push({ notes: [n], index });
   }
-  for (const g of groups) g.at = mean(g.notes.map((n) => n.t));
+  for (const g of groups) { g.at = mean(g.notes.map((n) => n.t)); g.ms = msPerTick(g.at); }
+  return { inst, cc, pedal, P, report, list, groups, main: [], rand: rng(97 + index * 13) };
+}
 
-  const auto = !opts.grid || opts.grid === 'auto';
-  const grid = auto ? findGrid(groups.map((g) => g.at), ppq) : { id: opts.grid, points: GRIDS[opts.grid], fit: 0 };
-  report.grid = grid;
-  report.free = auto && groups.length > 7 && grid.fit > 0.8;
-
+// Finds each event's place in the rhythm, and how far from it the player landed
+function line(b, auto, { ppq }) {
+  const { grid, groups } = b;
   for (const g of groups) {
-    g.ms = msPerTick(g.at);
     g.grid = nearest(g.at, ppq, grid.points);
     // A lone sixteenth in a part of eighths is a pickup, not a very late eighth
     const finer = nearest(g.at, ppq, GRIDS[16]);
     if (auto && ['8', '3', 'swing'].includes(grid.id) && Math.abs(g.at - g.grid) * g.ms > 45 && Math.abs(g.at - finer) < Math.abs(g.at - g.grid) * 0.6) g.grid = finer;
   }
-  if (auto && !grid.swing && ['8', '16'].includes(grid.id)) {
+  if (auto && ['8', '16'].includes(grid.id)) {
     // The odd beat of triplets in an otherwise straight part
     const beats = new Map();
     for (const g of groups) { const k = Math.floor((g.at + ppq / 16) / ppq); beats.set(k, [...(beats.get(k) ?? []), g]); }
-    for (const b of beats.values()) {
-      const miss = (points) => Math.sqrt(mean(b.map((g) => (g.at - nearest(g.at, ppq, points)) ** 2)));
-      if (b.length === 3 && miss(GRIDS[3]) < miss(GRIDS[16]) * 0.45) for (const g of b) g.grid = nearest(g.at, ppq, GRIDS[3]);
+    for (const beat of beats.values()) {
+      const miss = (points) => Math.sqrt(mean(beat.map((g) => (g.at - nearest(g.at, ppq, points)) ** 2)));
+      if (beat.length === 3 && miss(GRIDS[3]) < miss(GRIDS[16]) * 0.45) for (const g of beat) g.grid = nearest(g.at, ppq, GRIDS[3]);
     }
   }
   for (const g of groups) g.off = (g.at - g.grid) * g.ms;
   // Two events at one place: the nearer is the note, the other a grace note or flam that follows it
-  const place = new Map();
-  for (const g of groups) { const m = place.get(g.grid); if (!m || Math.abs(g.off) < Math.abs(m.off)) place.set(g.grid, g); }
-  const main = groups.filter((g) => place.get(g.grid) === g);
+  b.places = new Map();
+  for (const g of groups) { const m = b.places.get(g.grid); if (!m || Math.abs(g.off) < Math.abs(m.off)) b.places.set(g.grid, g); }
+  b.main = groups.filter((g) => b.places.get(g.grid) === g);
+}
 
-  // What the player is doing on purpose: sitting ahead or behind, and drifting slowly
-  const lag = median(main.map((g) => g.off));
-  const spreadOf = (a) => sd(a) || 0;
-  report.before = spreadOf(main.map((g) => g.off));
-  report.stiff = main.length >= 8 && report.before < 1.5 && Math.abs(lag) < 2;
-  const rand = rng(97);
-  const early = wander(rand, PIANO.noteLag);
-  const touch = wander(rand, PIANO.touchLag);
-  const flat = report.stiff && spreadOf(list.map((n) => n.v)) < 4;
-  const width = ppq * 2;
-  main.forEach((g, i) => {
+// Slow drift around each event, heard across the whole band: when everyone moves
+// together it's feel, when one player does it alone it's more likely a slip
+function drifts(mains, band, width) {
+  mains.forEach((g, i) => {
     let top = 0;
     let sum = 2.5; // it takes several notes agreeing to call it drift and not a slip
     for (const dir of [-1, 1]) {
-      for (let j = i + dir; main[j] && Math.abs(main[j].at - g.at) < width * 2.5; j += dir) {
-        const w = Math.exp(-(((main[j].at - g.at) / width) ** 2) / 2);
-        top += w * clamp(main[j].off - lag, -40, 40);
+      for (let j = i + dir; mains[j] && Math.abs(mains[j].at - g.at) < width * 2.5; j += dir) {
+        const m = mains[j];
+        // Someone else landing at the same moment says more than a neighbour does
+        const w = Math.exp(-(((m.at - g.at) / width) ** 2) / 2) * band[m.index].P.lead;
+        top += w * clamp(m.off - band[m.index].lag, -40, 40);
         sum += w;
       }
     }
-    const drift = top / sum;
-    const rest = g.off - lag - drift;
-    // Small differences pass almost untouched; the further out a note is, the more it's pulled in
-    const keep = P.loose * 1.4;
-    let to = clamp(lag, -10, 22) + clamp(drift, -12, 12) + keep * Math.tanh(rest / keep);
-    if (report.stiff) to = clamp(early(), -2, 2) * P.loose;
-    g.shift = report.free ? 0 : ((to - g.off) * share) / g.ms;
-    if (flat) g.touch = touch() * PIANO.touch * share;
+    g.drift = top / sum;
   });
-  for (const g of groups) g.shift ??= place.get(g.grid).shift ?? 0;
+}
 
+// Where each event should land, in ms from its place
+function aim(b, bandLag) {
+  const { P, report, rand } = b;
+  const early = wander(rand, PIANO.noteLag);
+  const touch = wander(rand, PIANO.touchLag);
+  b.lean = clamp(b.lag - bandLag, -12, 12);
+  // Small differences pass almost untouched; the further out a note is, the more it's pulled in
+  const keep = P.loose * 1.4;
+  for (const g of b.main) {
+    const rest = g.off - b.lag - g.drift;
+    g.shared = clamp(bandLag, -10, 22) + clamp(g.drift, -12, 12);
+    g.own = report.stiff ? clamp(early(), -2, 2) * P.loose : keep * Math.tanh(rest / keep);
+    if (b.flat) g.touch = touch() * PIANO.touch;
+    g.want = (report.stiff && b.lag === bandLag ? 0 : g.shared) + b.lean + g.own;
+  }
+}
+
+// Players who land together listen to each other: their differences shrink by half
+function agree(mains, band) {
+  const at = new Map();
+  for (const g of mains) at.set(g.grid, [...(at.get(g.grid) ?? []), g]);
+  for (const gs of at.values()) {
+    if (gs.length < 2) continue;
+    const total = gs.reduce((s, g) => s + band[g.index].P.lead, 0);
+    const common = gs.reduce((s, g) => s + band[g.index].P.lead * (g.want - band[g.index].lean), 0) / total;
+    for (const g of gs) g.want = band[g.index].lean + common + (g.want - band[g.index].lean - common) * 0.5;
+  }
+}
+
+// No click to go by: whoever keeps time leads, and the others close up to them
+function follow(band, share) {
+  const leader = band.find((b) => b.inst === 'drums') ?? [...band].sort((x, y) => y.groups.length - x.groups.length)[0];
+  for (const b of band) {
+    if (b === leader) continue;
+    let j = 0;
+    const L = leader.groups;
+    for (const g of b.groups) {
+      while (L[j + 1] && Math.abs(L[j + 1].at - g.at) <= Math.abs(L[j].at - g.at)) j++;
+      const gap = L[j] ? (g.at - L[j].at) * g.ms : Infinity;
+      const keep = b.P.loose * 1.4;
+      if (Math.abs(gap) < 70) g.shift = ((keep * Math.tanh(gap / keep) - gap) * share) / g.ms;
+    }
+  }
+}
+
+// Moves the notes, and tidies chords and lengths
+function place(b, { length, msPerTick, amount }, share) {
+  const { P, report, groups, list, rand } = b;
   let from = -Infinity;
+  let was = -Infinity;
   for (const g of groups) {
-    // Never let one event overtake the one before
-    g.to = Math.max(g.at + g.shift, from + Math.min(8, g.at - (g.before ?? -Infinity)));
+    g.shift ??= b.places.get(g.grid).shift ?? 0;
+    g.to = Math.max(g.at + g.shift, from + Math.min(8, g.at - was)); // never overtake the event before
     from = g.to;
+    was = g.at;
     const first = Math.min(...g.notes.map((n) => n.t));
     const wide = (Math.max(...g.notes.map((n) => n.t)) - first) * g.ms;
     const squeeze = wide > P.chord ? 1 - share * (1 - P.chord / wide) : 1;
@@ -1560,12 +1646,10 @@ function fixPart(notes, cc, opts) {
       if (moved > 3) report.moved++;
       report.worst = Math.max(report.worst, moved);
       n.t = t;
-      if (flat) n.v = clamp(Math.round(n.v + g.touch + (n.p === topNote && g.notes.length > 2 ? PIANO.topLoud * share : 0)), 1, 127);
+      if (b.flat) n.v = clamp(Math.round(n.v + ((g.touch ?? 0) + (n.p === topNote && g.notes.length > 2 ? PIANO.topLoud : 0)) * share), 1, 127);
     }
   }
-  report.after = report.free ? report.before : spreadOf(main.map((g) => (g.to - g.grid) * g.ms));
-  report.flat = flat;
-
+  report.after = report.free ? report.before : sd(b.main.map((g) => (g.to - g.grid) * g.ms));
   if (P.one && amount) {
     // One string, one voice: a note stops as the next begins, give or take a finger
     for (let i = 0; i + 1 < list.length; i++) {
@@ -1574,18 +1658,19 @@ function fixPart(notes, cc, opts) {
       if (over > slack && list[i + 1].t - list[i].t > slack) list[i].d = Math.round(list[i + 1].t - list[i].t + slack);
     }
   }
+}
 
-  const shiftAt = (t) => {
-    let g = groups[0];
-    for (const x of groups) if (Math.abs(x.at - t) < Math.abs(g.at - t)) g = x;
-    return g.shift;
-  };
+function finish(b, roots, opts) {
+  const { length, msPerTick } = opts;
+  const { list, groups, report } = b;
   const pressed = opts.pedalIn ?? 64;
-  const foot = cc.filter((e) => e.cc === pressed);
-  let moves = toMoves(foot);
+  let moves = toMoves(b.cc.filter((e) => e.cc === pressed));
   let sent = null;
-  if (opts.pedal && INSTRUMENTS[inst].pedal) {
-    const fixed = fixPedal(moves.map((m) => ({ ...m, t: Math.max(0, Math.round(m.t + shiftAt(m.t))) })), list, opts);
+  if (opts.pedal && b.pedal && INSTRUMENTS[b.inst].pedal && list.length) {
+    let j = 0;
+    const shiftAt = (t) => { while (groups[j + 1] && Math.abs(groups[j + 1].at - t) <= Math.abs(groups[j].at - t)) j++; return groups[j].shift; };
+    const heard = roots.length ? [...list, ...roots].sort((x, y) => x.t - y.t) : list;
+    const fixed = fixPedal(moves.map((m) => ({ ...m, t: Math.max(0, Math.round(m.t + shiftAt(m.t))) })), list, heard, opts);
     report.pedal = fixed.report;
     moves = fixed.moves;
     // Hands hold each new chord until the foot is back
@@ -1618,7 +1703,8 @@ function harmonyChanges(notes, ppq, bar = ppq * 4) {
   for (let i = 0; i < sorted.length; i++) {
     const t = sorted[i].t;
     if (i && t - sorted[i - 1].t < ppq / 8) continue;
-    const ahead = sorted.slice(i).filter((n) => n.t < t + ppq * 0.9);
+    const ahead = [];
+    for (let j = i; j < sorted.length && sorted[j].t < t + ppq * 0.9; j++) ahead.push(sorted[j]);
     const struck = ahead.filter((n) => n.t < t + ppq / 8);
     const low = Math.min(...struck.map((n) => n.p));
     const pcs = new Set(ahead.map((n) => n.p % 12));
@@ -1630,7 +1716,8 @@ function harmonyChanges(notes, ppq, bar = ppq * 4) {
       // Chords mostly change on the bar line, sometimes halfway, seldom between
       const off = Math.abs(t / (bar / 2) - Math.round(t / (bar / 2))) * (bar / 2) < ppq / 5 ? Math.round(t / (bar / 2)) % 2 : 2;
       const need = [0.2, 0.45, 0.6][off];
-      if (!isNew && !(off === 0 && bass) || fresh < (bass ? need : [0.3, 0.6, 0.75][off])) { for (const p of pcs) if (fresh < 0.25) now.pcs.add(p); continue; }
+      const clash = bass && off === 0 && !pcs.has(now.bass); // the old bass note would ring under the new one
+      if (!clash && ((!isNew && !(off === 0 && bass)) || fresh < (bass ? need : [0.3, 0.6, 0.75][off]))) { for (const p of pcs) if (fresh < 0.25) now.pcs.add(p); continue; }
     }
     now = { pcs, bass: low % 12, low };
     last = t;
@@ -1639,10 +1726,10 @@ function harmonyChanges(notes, ppq, bar = ppq * 4) {
   return out;
 }
 
-function fixPedal(moves, notes, { ppq, length, msPerTick, bar }) {
+function fixPedal(moves, notes, heard, { ppq, length, msPerTick, bar }) {
   const report = { added: 0, muddy: 0, retimed: 0, jitter: 0, stuck: false };
   const ticks = (ms, t) => Math.round(ms / msPerTick(t));
-  const changes = harmonyChanges(notes, ppq, bar);
+  const changes = harmonyChanges(heard, ppq, bar);
   const end = Math.min(length, Math.max(...notes.map((n) => n.t + n.d)));
   const rand = rng(31);
   const change = (t) => {
@@ -1680,7 +1767,7 @@ function fixPedal(moves, notes, { ppq, length, msPerTick, bar }) {
   return { moves: out, report };
 }
 
-return { GRIDS, fixPart, pedalMoves, harmonyChanges };
+return { GRIDS, fixBand, fixPart, pedalMoves, harmonyChanges };
 })();
 const zipModule = (() => {
 // A plain, uncompressed .zip: enough to hand over several MIDI files at once.
