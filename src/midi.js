@@ -91,3 +91,22 @@ export function rewriteMidi(file, changes) {
   const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, file.format, 0, tracks.length, file.ppq >> 8, file.ppq & 255];
   return Uint8Array.from([...head, ...tracks.flat()]);
 }
+
+/**
+ * Writes a song held as plain lists: { ppq, tempos: [{ t, us }], meter, length,
+ * parts: [{ name, channel, notes, cc }] }. In cc, 128 is pitch bend and 129 channel pressure.
+ */
+export function songFile({ ppq, tempos, meter, length, parts }) {
+  const lead = [
+    ...tempos.map(({ t, us }) => ({ t, o: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] })),
+    { t: 0, o: 0, b: [0xff, 0x58, 4, meter[0], Math.log2(meter[1]), 24, 8] },
+  ];
+  const tracks = [chunk(lead, length), ...parts.map((p) => {
+    const ch = p.channel - 1;
+    const ev = [{ t: 0, o: 0, b: text(3, p.name) }];
+    for (const { t, cc, v } of p.cc) ev.push({ t, o: 3, b: cc === 128 ? [0xe0 | ch, v & 127, v >> 7] : cc === 129 ? [0xd0 | ch, v] : [0xb0 | ch, cc, v] });
+    for (const n of p.notes) ev.push({ t: n.t, o: 4, b: [0x90 | ch, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | ch, n.p, 0] });
+    return chunk(ev, length);
+  })];
+  return Uint8Array.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, tracks.length, ppq >> 8, ppq & 255, ...tracks.flat()]);
+}

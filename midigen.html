@@ -1503,7 +1503,26 @@ function rewriteMidi(file, changes) {
   return Uint8Array.from([...head, ...tracks.flat()]);
 }
 
-return { toMidi, rewriteMidi };
+/**
+ * Writes a song held as plain lists: { ppq, tempos: [{ t, us }], meter, length,
+ * parts: [{ name, channel, notes, cc }] }. In cc, 128 is pitch bend and 129 channel pressure.
+ */
+function songFile({ ppq, tempos, meter, length, parts }) {
+  const lead = [
+    ...tempos.map(({ t, us }) => ({ t, o: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] })),
+    { t: 0, o: 0, b: [0xff, 0x58, 4, meter[0], Math.log2(meter[1]), 24, 8] },
+  ];
+  const tracks = [chunk(lead, length), ...parts.map((p) => {
+    const ch = p.channel - 1;
+    const ev = [{ t: 0, o: 0, b: text(3, p.name) }];
+    for (const { t, cc, v } of p.cc) ev.push({ t, o: 3, b: cc === 128 ? [0xe0 | ch, v & 127, v >> 7] : cc === 129 ? [0xd0 | ch, v] : [0xb0 | ch, cc, v] });
+    for (const n of p.notes) ev.push({ t: n.t, o: 4, b: [0x90 | ch, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | ch, n.p, 0] });
+    return chunk(ev, length);
+  })];
+  return Uint8Array.from([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, tracks.length, ppq >> 8, ppq & 255, ...tracks.flat()]);
+}
+
+return { toMidi, rewriteMidi, songFile };
 })();
 const readModule = (() => {
 // Opens a MIDI file, keeping every event so it can be written back unharmed.
@@ -1513,6 +1532,7 @@ const { PPQ } = engineModule;
  * Returns { ppq, format, tracks, parts, tempos, meter, length }. Times are in ticks,
  * scaled up when the file is coarser than Midigen's own 480 to a quarter note.
  * A part is one channel of one track: { track, channel, name, program, notes, cc }.
+ * In cc, 128 is pitch bend and 129 channel pressure.
  */
 function readMidi(b) {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -1571,6 +1591,8 @@ function readMidi(b) {
       } else {
         const e = { t, o: 1, ch, b: y === null ? [status, x] : [status, x, y] };
         if (kind === 0xb0) { e.o = 3; e.cc = x; part(ch).cc.push({ t, cc: x, v: y }); }
+        if (kind === 0xe0) part(ch).cc.push({ t, cc: 128, v: x | (y << 7) });
+        if (kind === 0xd0) part(ch).cc.push({ t, cc: 129, v: x });
         if (kind === 0xc0) part(ch).program ??= x;
         events.push(e);
       }
@@ -1887,7 +1909,7 @@ function finish(b, roots, opts) {
     const made = shapePart(done, { inst: b.inst, amount: b.fades, ppq: opts.ppq, length, msPerTick, rand: b.rand });
     // A player who rode the wheel or the pedal has already done this better
     const ridden = [1, 2, 7, 11].some((n) => new Set(b.cc.filter((e) => e.cc === n).map((e) => e.v)).size > 3);
-    report.shape = { ...made.report, kept: ridden && made.curve.length > 0 };
+    report.shape = { ...made.report, swells: made.curve.length > 0 && !ridden, kept: ridden && made.curve.length > 0 };
     if (made.curve.length && !ridden) curve = made.curve;
     done = tidy(made.notes, length);
   }
@@ -1983,6 +2005,37 @@ function fixPedal(moves, notes, heard, { ppq, length, msPerTick, bar }) {
 }
 
 return { GRIDS, fixBand, fixPart, pedalMoves, harmonyChanges };
+})();
+const reportModule = (() => {
+// Says in plain words what a repair did to one part.
+const GRID_NAMES = { 8: 'eighths', 16: 'sixteenths', 3: 'triplets', 6: 'sixteenth triplets', 32: '32nds', swing: 'swung eighths' };
+const s = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Sentences about a report from fixBand. count: notes in the part. amount: the timing fix asked for. */
+function describe(r, { count, amount }) {
+  const out = [];
+  if (r.free) out.push('This wasn’t played to the song’s tempo, so its timing against the beat is left alone.');
+  else if (amount) {
+    out.push(r.stiff ? 'This was exactly on the grid, so it’s been given a player’s timing.'
+      : `Timing: ${r.moved} of ${s(count, 'note')} moved. Typical distance from the beat went from ${Math.round(r.before)} to ${Math.round(r.after)} ms. Lined up to ${GRID_NAMES[r.grid.id]}.`);
+  }
+  if (r.doubles) out.push(`${s(r.doubles, 'accidental double hit')} removed.`);
+  const p = r.pedal;
+  if (p) {
+    const did = [p.added && 'there was none, so it’s been played in to follow the chords', p.muddy && `${s(p.muddy, 'change')} added where chords ran together`,
+      p.retimed && `${s(p.retimed, 'badly timed change')} moved`, p.jitter && `${s(p.jitter, 'flutter')} removed`, p.stuck && 'no longer left down at the end'].filter(Boolean);
+    out.push(`Pedal: ${did.length ? did.join('; ') : 'already clean'}.`);
+  }
+  const f = r.shape;
+  if (f) {
+    const did = [f.swells && 'fades and swells added', f.joined && `${s(f.joined, 'note')} joined into slurs`, f.breaths && `${s(f.breaths, 'breath')} added`, f.strums && `${s(f.strums, 'chord')} strummed`].filter(Boolean);
+    if (did.length) out.push(`${did.join('; ').replace(/^./, (c) => c.toUpperCase())}.`);
+    if (f.kept) out.push('It already had fades of its own, so those are kept.');
+  }
+  return out;
+}
+
+return { describe };
 })();
 const zipModule = (() => {
 // A plain, uncompressed .zip: enough to hand over several MIDI files at once.

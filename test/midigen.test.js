@@ -222,8 +222,9 @@ test('repeated bars are never the same twice, and no human feel means dead on th
   }
 });
 
-test('midigen.html is up to date with src (run npm run build)', async () => {
-  const { build } = await import('../scripts/build.js');
+test('midigen.html and the plug-in are up to date with src (run npm run build)', async () => {
+  const { build, buildPlugin } = await import('../scripts/build.js');
   const { readFile } = await import('node:fs/promises');
   assert.ok((await readFile(new URL('../midigen.html', import.meta.url), 'utf8')) === await build());
+  assert.ok((await readFile(new URL('../plugin/src/midigen.js', import.meta.url), 'utf8')) === await buildPlugin());
 });

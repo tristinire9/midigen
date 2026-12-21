@@ -278,7 +278,7 @@ function finish(b, roots, opts) {
     const made = shapePart(done, { inst: b.inst, amount: b.fades, ppq: opts.ppq, length, msPerTick, rand: b.rand });
     // A player who rode the wheel or the pedal has already done this better
     const ridden = [1, 2, 7, 11].some((n) => new Set(b.cc.filter((e) => e.cc === n).map((e) => e.v)).size > 3);
-    report.shape = { ...made.report, kept: ridden && made.curve.length > 0 };
+    report.shape = { ...made.report, swells: made.curve.length > 0 && !ridden, kept: ridden && made.curve.length > 0 };
     if (made.curve.length && !ridden) curve = made.curve;
     done = tidy(made.notes, length);
   }

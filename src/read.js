@@ -5,6 +5,7 @@ import { PPQ } from './engine.js';
  * Returns { ppq, format, tracks, parts, tempos, meter, length }. Times are in ticks,
  * scaled up when the file is coarser than Midigen's own 480 to a quarter note.
  * A part is one channel of one track: { track, channel, name, program, notes, cc }.
+ * In cc, 128 is pitch bend and 129 channel pressure.
  */
 export function readMidi(b) {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -63,6 +64,8 @@ export function readMidi(b) {
       } else {
         const e = { t, o: 1, ch, b: y === null ? [status, x] : [status, x, y] };
         if (kind === 0xb0) { e.o = 3; e.cc = x; part(ch).cc.push({ t, cc: x, v: y }); }
+        if (kind === 0xe0) part(ch).cc.push({ t, cc: 128, v: x | (y << 7) });
+        if (kind === 0xd0) part(ch).cc.push({ t, cc: 129, v: x });
         if (kind === 0xc0) part(ch).program ??= x;
         events.push(e);
       }

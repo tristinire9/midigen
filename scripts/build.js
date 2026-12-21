@@ -1,13 +1,12 @@
 // Joins src/ into one page: midigen.html, which opens in any browser, and the same
-// page in dist/ for the desktop app.
+// page in dist/ for the desktop app. Also makes the script the plug-in runs.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 const src = (f) => readFile(new URL(`../src/${f}`, import.meta.url), 'utf8');
 
-export async function build() {
-  // In import order. Each file keeps its own scope, so names can't clash.
-  const files = ['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'zip', 'audio', 'ui', 'fixpage', 'app'];
+// Joins modules, given in import order. Each keeps its own scope, so names can't clash.
+async function join(files) {
   const parts = await Promise.all(files.map(async (f) => {
     const code = await src(`${f}.js`);
     const names = [...code.matchAll(/^export (?:const|let|(?:async )?function) ([\w$]+)/gm)].map((m) => m[1]);
@@ -18,13 +17,22 @@ export async function build() {
     if (/^(import|export)\b/m.test(body)) throw new Error(`${f}.js has an import or export the build can't join`);
     return names.length ? `const ${f}Module = (() => {\n${body}\nreturn { ${names.join(', ')} };\n})();` : body;
   }));
+  return parts.join('\n');
+}
+
+/** The script inside the Studio One plug-in, which runs it without a browser. */
+export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
+
+export async function build() {
+  const js = await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'zip', 'audio', 'ui', 'fixpage', 'app']);
   const font = await readFile(new URL('../src/font/schibsted-grotesk-latin-wght-normal.woff2', import.meta.url), 'base64');
   const css = (await src('style.css')).replace('/*FONT*/', `data:font/woff2;base64,${font}`);
-  return (await src('page.html')).replace('/*CSS*/', () => `\n${css}`).replace('/*JS*/', () => parts.join('\n'));
+  return (await src('page.html')).replace('/*CSS*/', () => `\n${css}`).replace('/*JS*/', () => js);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const page = await build();
   await mkdir(new URL('../dist/', import.meta.url), { recursive: true });
   for (const f of ['../midigen.html', '../dist/index.html']) await writeFile(new URL(f, import.meta.url), page);
+  await writeFile(new URL('../plugin/src/midigen.js', import.meta.url), await buildPlugin());
 }

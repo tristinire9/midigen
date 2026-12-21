@@ -1,4 +1,4 @@
-# Tests Midigen and builds its desktop installers. Download them from the run's
+# Tests Midigen and builds its desktop installers and Studio One plug-in. Download them from the run's
 # page, under Artifacts. Runs when asked, for a version tag, or when the app changes.
 name: Desktop app
 
@@ -7,7 +7,7 @@ on:
   push:
     branches: [main, "claude/**"]
     tags: ["v*"]
-    paths: ["src/**", "src-tauri/**", "scripts/build.js", "package.json", ".github/workflows/desktop.yml"]
+    paths: ["src/**", "src-tauri/**", "plugin/**", "scripts/build.js", "package.json", ".github/workflows/desktop.yml"]
 
 permissions:
   contents: read
@@ -49,3 +49,30 @@ jobs:
             src-tauri/target/**/release/bundle/dmg/*.dmg
             src-tauri/target/**/release/bundle/deb/*.deb
             src-tauri/target/**/release/bundle/appimage/*.AppImage
+
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Windows }
+          - { os: macos-latest, name: Mac }
+          - { os: ubuntu-22.04, name: Linux }
+    name: Plug-in, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.name == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - if: matrix.name == 'Mac'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked --manifest-path plugin/Cargo.toml
+      - run: plugin/bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Midigen-Plugin-${{ matrix.name }}
+          if-no-files-found: error
+          path: plugin/out
