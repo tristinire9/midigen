@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName } from '../src/theory.js';
+import { generate, starterSong, newPart, suggest, barOf } from '../src/engine.js';
+import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, stylesFor } from '../src/presets.js';
+import { toMidi } from '../src/midi.js';
+import { zip } from '../src/zip.js';
+
+const pcs = (s) => { const c = parseChord(s); return c && c.iv.join(' '); };
+
+test('chord symbols', () => {
+  const want = {
+    C: '0 4 7', Am: '0 3 7', am: '0 3 7', 'F#m7b5': '0 3 6 10', Bbmaj7: '0 4 7 11', CM7: '0 4 7 11', 'C-7': '0 3 7 10',
+    'Cm(maj7)': '0 3 7 11', CmM7: '0 3 7 11', Cdim7: '0 3 6 9', 'Cø': '0 3 6 10', 'C+7': '0 4 8 10', C7sus4: '0 5 7 10', Csus2: '0 2 7',
+    C5: '0 7', C6: '0 4 7 9', 'C6/9': '0 4 7 9 14', Cadd9: '0 4 7 14', G7b9: '0 4 7 10 13', 'C7#9b13': '0 4 7 10 15 20',
+    'Cmaj7#11': '0 4 7 11 18', C13: '0 4 7 10 14 21', Dm11: '0 3 7 10 14 17', C7alt: '0 4 10 15 20', 'Cmin': '0 3 7', Cmaj: '0 4 7', 'C(no3)': '0 7',
+  };
+  for (const [s, iv] of Object.entries(want)) assert.equal(pcs(s), iv, s);
+  assert.deepEqual([parseChord('D/F#').root, parseChord('D/F#').bass], [2, 6]);
+  assert.equal(parseChord('B♭m7').root, 10);
+  assert.ok(parseChord('NC').rest);
+  for (const s of ['', 'H7', 'Cfoo', 'Am7x', '4']) assert.equal(parseChord(s), null, s);
+});
+
+test('written progressions', () => {
+  const { chords, bad } = parseProgression('C | Dm7 G7 | % | Zz | Am:3', 4);
+  assert.deepEqual(chords.map((c) => [c.n, c.len]), [['C', 4], ['Dm7', 2], ['G7', 2], ['G7', 4], ['Am', 3]]);
+  assert.deepEqual(bad, ['Zz']);
+  assert.deepEqual(parseProgression('C G Am F', 4).chords.map((c) => c.len), [4, 4, 4, 4]);
+  for (const s of ['C | Dm7 G7 | Am:3 | F:1', 'C:6 | F:2']) assert.equal(progressionText(parseProgression(s, 4).chords, 4), s);
+});
+
+test('keys', () => {
+  const key = (s) => keyName(detectKey(parseProgression(s, 4).chords.map((c) => ({ chord: parseChord(c.n), len: c.len }))));
+  assert.equal(key('C | G | Am | F'), 'C major');
+  assert.equal(key('Am | F | C | G'), 'A minor');
+  assert.equal(key('Dm7 | G7 | Cmaj7 | Cmaj7'), 'C major');
+  assert.equal(key('Bb | Gm | Eb | F'), 'Bb major');
+  assert.deepEqual(diatonic({ tonic: 7, mode: 'major' }), ['G', 'Am', 'Bm', 'C', 'D', 'Em', 'F#dim']);
+});
+
+const check = (song, label) => {
+  const r = generate(song);
+  for (const p of r.parts) {
+    assert.ok(p.notes.length, `${label}: silent`);
+    const ends = new Map();
+    for (const n of p.notes) {
+      for (const k of ['t', 'd', 'p', 'v']) assert.ok(Number.isInteger(n[k]), `${label}: ${k}=${n[k]}`);
+      assert.ok(n.t >= 0 && n.d > 0 && n.t + n.d <= r.length, `${label}: time`);
+      assert.ok(n.v >= 1 && n.v <= 127 && n.p >= 0 && n.p <= 127, `${label}: range`);
+      assert.ok((ends.get(n.p) ?? 0) <= n.t, `${label}: overlap`);
+      ends.set(n.p, n.t + n.d);
+    }
+    let down = false;
+    for (const m of p.pedal) { assert.notEqual(m.down, down, `${label}: pedal repeats`); down = m.down; }
+    assert.equal(down, false, `${label}: pedal left down`);
+  }
+  return r;
+};
+
+test('every instrument, style, busyness, mood, groove and beat gives valid notes', () => {
+  const base = starterSong('lateNight');
+  const chords = parseProgression('C | Dm7 G7/B | NC:2 | Am9:3 | F#m7b5:1.5 | E7#9:0.5', 4).chords;
+  chords[1].nudge = -0.5; chords[2].nudge = 0.25;
+  for (const beat in BEATS) for (const mood in MOODS) for (const inst in INSTRUMENTS) for (const style of stylesFor(inst)) for (const density of [0, 1, 2]) {
+    check({ ...base, beat, mood, chords, colour: true, human: 100, parts: [newPart(inst, 1, { style, density, pedal: true })] }, [beat, mood, inst, style, density].join());
+  }
+  for (const groove in GROOVES) for (const s in STARTERS) check({ ...starterSong(s), groove, human: 100 }, `${s},${groove}`);
+});
+
+test('the same seed repeats, a new one differs', () => {
+  const s = starterSong('lofi');
+  assert.deepEqual(generate(s).parts, generate(s).parts);
+  assert.notDeepEqual(generate(s).parts, generate({ ...s, seed: 2 }).parts);
+});
+
+test('choices change the music', () => {
+  const s = { ...starterSong('lofi'), human: 0 };
+  const avg = (r) => { const v = r.parts[0].notes.map((n) => n.v); return v.reduce((a, b) => a + b) / v.length; };
+  assert.ok(avg(generate({ ...s, mood: 'epic' })) > avg(generate({ ...s, mood: 'sad' })) + 15);
+  const plain = { ...s, groove: 'straight', swing: 50, parts: [newPart('pluck', 1, { style: 'arpUp' })] };
+  assert.equal(generate(plain).parts[0].notes[1].t, 240);
+  assert.equal(generate({ ...plain, swing: 67 }).parts[0].notes[1].t, 322);
+});
+
+test('pedal goes to the chosen controller with the chosen values', () => {
+  const s = starterSong('lateNight');
+  s.human = 0; s.groove = 'straight'; s.swing = 50;
+  s.pedal = { ...s.pedal, cc: 11, on: 0, off: 127, smooth: false };
+  const { cc, pedal } = generate(s).parts[0];
+  assert.equal(cc.length, 16);
+  assert.ok(cc.every((m) => m.cc === 11));
+  assert.deepEqual(cc.slice(0, 3).map((m) => m.v), [0, 127, 0]);
+  assert.deepEqual(pedal.slice(0, 2), [{ t: 0, down: true }, { t: 1920, down: false }]);
+  assert.equal(pedal[2].t, 1920 + Math.round(0.14 * 72 / 60 * 480));
+  assert.equal(generate(s).parts[1].cc.length, 0);
+});
+
+test('fingers are up before the pedal goes down on the next chord', () => {
+  for (const g in GROOVES) {
+    const p = generate({ ...starterSong('lateNight'), groove: g, human: 100 }).parts[0];
+    for (const m of p.pedal.filter((x) => x.down && x.t)) {
+      const lift = p.pedal.filter((x) => !x.down && x.t < m.t).at(-1).t;
+      const chord = p.notes.filter((n) => n.t < lift - 100);
+      assert.ok(!chord.some((n) => n.t + n.d > m.t), g);
+    }
+  }
+});
+
+test('a smooth pedal travels between the chosen values and passes the middle on time', () => {
+  const s = starterSong('lateNight');
+  const { cc, pedal } = generate(s).parts[0];
+  assert.ok(cc.length > pedal.length * 3);
+  assert.ok(cc.every((m, i) => m.v >= 0 && m.v <= 127 && (!i || m.t >= cc[i - 1].t)));
+  assert.equal(cc.at(-1).v, 0);
+  for (const m of pedal) assert.equal(cc.filter((x) => x.t <= m.t).at(-1).v >= 64, m.down);
+});
+
+test('writing the pedal into note lengths sends no controller and holds to the change', () => {
+  const s = { ...starterSong('lateNight'), human: 0, groove: 'straight', swing: 50 };
+  const p = generate({ ...s, pedal: { ...s.pedal, out: 'notes' } }).parts[0];
+  assert.equal(p.cc.length, 0);
+  assert.ok(p.notes.some((n) => n.t === 0 && n.t + n.d === 1920));
+  assert.ok(!p.notes.some((n) => n.t < 1920 && n.t + n.d > 1920));
+});
+
+// Reads a file back without using the writer's code
+function read(bytes) {
+  const v = new DataView(bytes.buffer);
+  const out = { format: v.getUint16(8), tracks: [], ppq: v.getUint16(12) };
+  let i = 14;
+  while (i < bytes.length) {
+    assert.equal(String.fromCharCode(...bytes.slice(i, i + 4)), 'MTrk');
+    const end = i + 8 + v.getUint32(i + 4);
+    i += 8;
+    const ev = []; let t = 0;
+    const vl = () => { let n = 0; let b; do { b = bytes[i++]; n = n * 128 + (b & 127); } while (b & 128); return n; };
+    while (i < end) {
+      t += vl();
+      const st = bytes[i++];
+      if (st === 0xff) { const type = bytes[i++]; const n = vl(); ev.push({ t, meta: type, data: [...bytes.slice(i, i + n)] }); i += n; } else {
+        const n = (st & 0xf0) === 0xc0 ? 1 : 2;
+        ev.push({ t, st: st & 0xf0, ch: (st & 15) + 1, data: [...bytes.slice(i, i + n)] }); i += n;
+      }
+    }
+    assert.equal(i, end);
+    out.tracks.push(ev);
+  }
+  assert.equal(out.tracks.length, v.getUint16(10));
+  return out;
+}
+
+test('MIDI files read back as written', () => {
+  for (const id in STARTERS) {
+    const r = generate(starterSong(id));
+    const f = read(toMidi(r));
+    assert.equal(f.format, 1);
+    assert.equal(f.tracks.length, r.parts.length + 1);
+    r.parts.forEach((p, i) => {
+      const ev = f.tracks[i + 1];
+      const held = new Set();
+      let count = 0;
+      for (const e of ev) {
+        if (e.st) assert.equal(e.ch, p.channel);
+        if (e.st === 0x90) { assert.ok(!held.has(e.data[0])); held.add(e.data[0]); count++; }
+        if (e.st === 0x80) assert.ok(held.delete(e.data[0]));
+      }
+      assert.equal(held.size, 0);
+      assert.equal(count, p.notes.length);
+      assert.equal(ev.filter((e) => e.st === 0xb0).length, p.cc.length);
+      assert.deepEqual([ev.at(-1).meta, ev.at(-1).t], [0x2f, r.length]);
+    });
+    const one = read(toMidi(r, { onlyPart: r.parts[0].id }));
+    assert.equal(one.format, 0);
+    assert.equal(one.tracks.length, 1);
+    assert.ok(one.tracks[0].some((e) => e.meta === 0x51));
+  }
+});
+
+test('mood progressions are all readable chords', () => {
+  for (const mood in MOODS) for (let i = 0; i < MOODS[mood].prog.length; i++) for (let tonic = 0; tonic < 12; tonic++) {
+    for (const c of suggest(mood, { tonic, mode: 'minor' }, i, barOf('pop'))) assert.ok(parseChord(c.n), c.n);
+  }
+});
+
+test('zip has its signature and entries', () => {
+  const z = zip([{ name: 'a.mid', data: Uint8Array.of(1, 2, 3) }]);
+  assert.equal(new DataView(z.buffer).getUint32(0, true), 0x04034b50);
+  assert.equal(new DataView(z.buffer).getUint32(14, true), 0x55bc801d);
+});
+
+test('chords are played by a hand, not a grid', () => {
+  const spread = []; const lead = []; const sing = []; const vels = new Set(); let onGrid = 0; let count = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const r = generate({ ...starterSong('lateNight'), mood: 'happy', groove: 'straight', swing: 50, seed, parts: [newPart('piano', 1, { style: 'hold', pedal: false })] });
+    const ms = 60000 / r.song.bpm / 480;
+    for (const c of r.chords.slice(1)) {
+      const g = r.parts[0].notes.filter((n) => Math.abs(n.t - c.tick) * ms < 90).sort((a, b) => a.p - b.p);
+      if (g.length < 4) continue;
+      const top = g.pop(); const avg = (k) => g.reduce((s, n) => s + n[k], 0) / g.length;
+      spread.push((Math.max(top.t, ...g.map((n) => n.t)) - Math.min(top.t, ...g.map((n) => n.t))) * ms);
+      lead.push((avg('t') - top.t) * ms); sing.push(top.v - avg('v'));
+      for (const n of [...g, top]) { vels.add(n.v); count++; if (n.t === c.tick) onGrid++; }
+    }
+  }
+  const mean = (a) => a.reduce((x, y) => x + y) / a.length;
+  assert.ok(mean(spread) > 13 && mean(spread) < 34, `spread ${mean(spread)}`); // the players' middle half
+  assert.ok(mean(lead) > 2 && mean(lead) < 17, `lead ${mean(lead)}`);
+  assert.ok(mean(sing) > 5 && mean(sing) < 18, `top ${mean(sing)}`);
+  assert.ok(vels.size > 25);
+  assert.ok(onGrid / count < 0.1);
+});
+
+test('repeated bars are never the same twice, and no human feel means dead on the grid', () => {
+  const chords = Array.from({ length: 4 }, () => ({ n: 'Am7', len: 4, nudge: 0 }));
+  for (const inst of ['piano', 'bass', 'drums']) {
+    const s = { ...starterSong('lofi'), groove: 'straight', swing: 50, chords, parts: [newPart(inst, 1)] };
+    const bar = (r, i) => JSON.stringify(r.parts[0].notes.filter((n) => n.t >= i * 1920 && n.t < (i + 1) * 1920).map((n) => [n.t % 1920, n.p, n.v]));
+    const r = generate(s);
+    assert.notEqual(bar(r, 1), bar(r, 2), inst);
+    if (inst === 'bass') assert.ok(generate({ ...s, human: 0 }).parts[0].notes.every((n) => n.t % 120 === 0));
+  }
+});

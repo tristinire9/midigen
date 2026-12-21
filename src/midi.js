@@ -1,0 +1,64 @@
+// Writes Standard MIDI Files.
+import { PPQ } from './engine.js';
+
+const varLen = (n) => {
+  const out = [n & 127];
+  while ((n >>= 7)) out.unshift((n & 127) | 128);
+  return out;
+};
+const text = (type, s) => {
+  const b = [...new TextEncoder().encode(s)];
+  return [0xff, type, ...varLen(b.length), ...b];
+};
+const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+
+function chunk(events, end) {
+  // At the same moment: notes end, then the pedal moves, then new notes start
+  events.sort((a, b) => a.t - b.t || a.o - b.o);
+  const body = [];
+  let at = 0;
+  for (const e of events) {
+    body.push(...varLen(e.t - at), ...e.b);
+    at = e.t;
+  }
+  body.push(...varLen(Math.max(0, end - at)), 0xff, 0x2f, 0);
+  return [0x4d, 0x54, 0x72, 0x6b, ...u32(body.length), ...body];
+}
+
+function conductor(result) {
+  const { song, chords, meter } = result;
+  const us = Math.round(60e6 / song.bpm);
+  return [
+    { t: 0, o: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] },
+    { t: 0, o: 0, b: [0xff, 0x58, 4, meter[0], Math.log2(meter[1]), meter[1] === 8 ? 36 : 24, 8] },
+    ...chords.map((c) => ({ t: c.tick, o: 1, b: text(6, c.n) })),
+  ];
+}
+
+function partEvents(part, programs) {
+  const ch = part.channel - 1;
+  const ev = [{ t: 0, o: 0, b: text(3, part.name) }];
+  if (programs && !part.drums) ev.push({ t: 0, o: 1, b: [0xc0 | ch, part.gm] });
+  for (const c of part.cc) ev.push({ t: c.t, o: 3, b: [0xb0 | ch, c.cc, c.v] });
+  for (const n of part.notes) {
+    ev.push({ t: n.t, o: 4, b: [0x90 | ch, n.p, n.v] });
+    ev.push({ t: n.t + n.d, o: 2, b: [0x80 | ch, n.p, 0] });
+  }
+  return ev;
+}
+
+/**
+ * Turns generate()'s result into the bytes of a .mid file.
+ * With onlyPart (a part id) the file holds that part alone, as a single track.
+ */
+export function toMidi(result, { onlyPart } = {}) {
+  const { song, parts, length } = result;
+  const programs = song.programs !== false;
+  const chosen = parts.filter((p) => (onlyPart ? p.id === onlyPart : !p.mute));
+  const tracks = onlyPart
+    ? chosen.map((p) => chunk([...conductor(result), ...partEvents(p, programs)], length))
+    : [chunk([{ t: 0, o: 0, b: text(3, song.title || 'midigen') }, ...conductor(result)], length),
+      ...chosen.map((p) => chunk(partEvents(p, programs), length))];
+  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, onlyPart ? 0 : 1, 0, tracks.length, PPQ >> 8, PPQ & 255];
+  return Uint8Array.from([...head, ...tracks.flat()]);
+}
