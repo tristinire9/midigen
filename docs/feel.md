@@ -6,6 +6,8 @@ The timing, touch and pedalling come from measuring real players, not from guess
 | --- | --- | --- |
 | [MAESTRO v3.0.0](https://magenta.tensorflow.org/datasets/maestro) | 1,276 piano performances recorded on Disklaviers, with key velocities and pedal | CC BY-NC-SA 4.0 |
 | [Groove MIDI Dataset v1.0.0](https://magenta.tensorflow.org/datasets/groove) | 1,150 drum takes played to a click; the 4/4 beats are used | CC BY 4.0 |
+| [URMP](https://labsites.rochester.edu/air/projects/URMP.html) | Solo takes by string, wind and brass players, with loudness over time | See its page |
+| [GuitarSet](https://github.com/marl/GuitarSet) | Guitarists accompanying to a click, each string recorded on its own | CC BY 4.0 |
 
 Only averages and spreads were taken, into `src/feel.js`. No recorded notes are in this repository. MAESTRO is licensed for non-commercial use, so check its terms before selling anything built on these numbers.
 
@@ -31,8 +33,29 @@ The Midigen column measures its exported files with the same script, at the defa
 
 - Swells of loud and soft are gentler than in concert music (about 7 against 12.6), so a loop sits steadily in a mix.
 - Real players vary more from piece to piece than one setting can show. Moods, grooves and Human feel cover some of that.
-- Bass, guitar, strings and synth parts use the piano's measurements for touch and timing. No recordings of those instruments were studied.
+- Bass, guitar, strings, winds, brass and synth parts use the piano's measurements for touch and timing against the beat. Only their fades and strums were measured on their own.
 - The reggae beat borrows funk's drum feel, because Groove has only four matching reggae takes. Four on the floor uses pop's. Waltz and six-eight use no measured drum feel, because only 4/4 takes were studied.
+
+## Shaping each instrument
+
+A piano note is settled the moment it's struck. A bowed or blown note isn't, which is why the same MIDI sounds dead on strings. `src/shape.js` adds what the player would do after the note starts, written as a controller curve (CC 11 unless changed).
+
+| What was measured | Players | What Midigen does |
+| --- | --- | --- |
+| A long string note before a rest | Swells to its loudest about 40% of the way in, then fades 6 to 7 dB | The same curve |
+| A long string note into another | Dips about 2.5 dB, then leans into the next | The same curve, and the notes overlap by 30 ms so samplers play a slur |
+| Long wind notes | Flatter, about 1 dB of movement, fading 4 to 5 dB before a rest | The same curve |
+| Long brass notes | Nothing in common when joined; fade about 6 dB before a rest | Level, then the fade |
+| The last note of a phrase | Softer: 4 dB on strings, 2.6 on winds, 1.5 on brass | The same |
+| Time between breaths | Nine phrases in ten are under 6 s on brass, 7 s on winds, with some past 13 s | A breath is added after 8.5 s on brass and 13 s on winds, in one-note lines |
+| Gap between strings in a strum | 7.6 ms (5 to 11), much the same at any tempo | The same, for chords that were blocked |
+| Strum direction | Down on 87 to 93% of beats, up on about 85% of in-between sixteenths | Down on the beat, up between |
+
+Two common tips didn't hold up, so they aren't used: these players didn't reliably get louder as they went higher, and guitar upstrokes had as many strings as downstrokes.
+
+The curves were then checked against 14 takes that weren't used to make them. The average shape came out the same for strings and winds. But a single note is up to the player: the curve explains only a little of how any one note really moved (correlation 0.3 for strings and winds, 0.1 for brass). So it's a believable starting point, not a copy of a performance, and riding the controller yourself is still better. If a part already has moves on CC 1, 2, 7 or 11, Midigen leaves them alone.
+
+Not measured, only judgement: the slow bloom on pads, the gentle phrase swell on organ, letting go 25 ms early before a repeated note, and strums getting a little softer string by string.
 
 ## Doing it again
 
@@ -45,6 +68,7 @@ node scripts/study/drums-tight.js path/to/groove
 node scripts/study/make.js /tmp/mine          # Midigen's own playing
 node scripts/study/piano.js /tmp/mine/piano   # measured the same way
 node scripts/study/drums.js /tmp/mine/drums
+python3 scripts/study/held-notes.py path/to/urmp
 ```
 
 ## Fixing a take without flattening it
@@ -52,3 +76,9 @@ node scripts/study/drums.js /tmp/mine/drums
 `src/fix.js` splits each note's distance from the grid into the player's overall lean, their slow drift, and what's left. Lean and drift are kept, within limits. What's left passes almost untouched while it's as small as the players above, and is pulled in harder the further out it is.
 
 `test/fix.test.js` knocks good takes about by 32 ms and checks that they come back at least 38% closer to the original, still with natural looseness. `node scripts/study/check-fix.js path/to/groove` runs it over 436 real drum takes: the typical spread goes from 20 to 12 ms, and 69 takes are judged not to follow the click and left alone. Some of those may be tight takes in rhythms it doesn't recognise.
+
+## Fixing a band
+
+`fixBand` repairs parts in the light of each other. They share the rhythm they line up to, the band's distance from the beat, its slow drift, and the harmony the pedal follows. Drums and bass count for more when working out where the band is. Each player keeps their own lean, up to 12 ms, and half of the small differences between notes that land together. When everyone drifts it's kept as feel; when one player does it alone it's treated as a slip. With no click to go by, the others close up to the drummer.
+
+In `test/fix.test.js`, eight three-piece takes knocked about by 28 ms come back at least 15% closer to each other than when each part is fixed alone.

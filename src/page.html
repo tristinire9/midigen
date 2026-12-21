@@ -62,7 +62,7 @@
 <main id="fix" hidden>
   <section id="drop">
     <h2>Drop a MIDI file here</h2>
-    <p>Midigen tidies the timing and sustain pedal, and keeps the player's feel.</p>
+    <p>Midigen tidies the timing, pedal and fades of every part together, and keeps the players' feel.</p>
     <div class="row"><button id="choose" type="button" class="main">Choose a file</button><button id="example" type="button">Try a sloppy example</button></div>
     <p id="dropMsg" class="msg" role="alert"></p>
   </section>
@@ -73,10 +73,13 @@
       <label>This is a <select id="fInst"></select></label>
       <label>Timing fix <output id="fAmountOut"></output><input id="fAmount" type="range" min="0" max="100" step="5"></label>
       <label class="check" id="fPedalBox"><input id="fPedal" type="checkbox"> Fix the pedal</label>
+      <label id="fFadesBox"><span id="fFadesName">Fades</span> <select id="fFades"><option value="0">Off</option><option value="0.5">Light</option><option value="1">Natural</option><option value="1.5">Strong</option></select></label>
       <details class="pop"><summary>Fine-tune</summary><div>
         <label>Notes line up to <select id="fGrid"><option value="auto">Work it out</option><option value="8">Eighths</option><option value="16">Sixteenths</option><option value="3">Triplets</option><option value="6">Sixteenth triplets</option><option value="32">32nds</option></select></label>
         <label>Pedal input in this file (CC) <input id="fCc" type="number" min="0" max="119"></label>
         <label>Pedal input to write (CC) <input id="fCcOut" type="number" min="0" max="119"></label>
+        <label>Fades go out on (CC) <select id="fFadeCc"></select></label>
+        <label>This part's sound starts late by (ms) <input id="fEarly" type="number" min="0" max="400" step="5"></label>
       </div></details>
       <button id="again" type="button">Another file</button>
     </section>
@@ -103,6 +106,11 @@
     <label>Back down after <select id="gap"><option value="40">40 ms, quick</option><option value="90">90 ms, connected</option><option value="140">140 ms, like pianists</option><option value="220">220 ms, dry</option></select></label>
     <label class="check"><input id="smooth" type="checkbox"> Gradual movement</label>
     <p id="ccMsg"></p>
+  </div></details>
+  <details class="fold"><summary>Fades: <b id="fadeSay"></b></summary><div class="edit">
+    <label>Strength <select id="fadeAmount"><option value="0">Off</option><option value="0.5">Light</option><option value="1">Natural</option><option value="1.5">Strong</option></select></label>
+    <label>Input number (CC) <select id="fadeCc"></select></label>
+    <p>Strings, brass, winds, pads and organ swell and fade like their players. If you hear no change in your DAW, try another input.</p>
   </div></details>
   <details class="fold"><summary>In your DAW</summary><ul>
     <li>Set the tempo to <b id="dawBpm"></b>, then drag the file onto the timeline.</li>

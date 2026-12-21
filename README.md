@@ -1,6 +1,6 @@
 # Midigen
 
-A small desktop app for Windows, Mac and Linux. Write chords and get MIDI parts that sound played, or open a MIDI file you already have and fix its timing and sustain pedal.
+A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time.
 
 ## Get it
 
@@ -24,20 +24,51 @@ The installers aren't signed with a paid certificate, so Windows and Mac warn yo
 
 ## Fix a MIDI
 
-Drop in a file and say what the instrument is. Midigen:
+Drop in a file and say what each instrument is. Midigen:
 
-- pulls notes that are out of place back in, and keeps the player's lean, drift, swing, grace notes and small differences
+- fixes every part together, so the players tighten up with each other and not only with the beat
+- pulls notes that are out of place back in, and keeps each player's lean, drift, swing, grace notes and small differences
 - adds missing pedal changes where chords run together, moves badly timed ones, removes flutters, and plays the pedal in if there's none (piano and electric piano)
+- gives strings, brass, winds, pads and organ the swells and fades of real players, joins their slurs, adds breaths to long wind and brass lines, and strums blocked guitar chords
 - gives a part that's exactly on the grid a player's timing
 - leaves the timing alone, and says so, when a part wasn't played to the file's tempo
 
 Everything else in the file is kept as it was. Compare **Fixed** with **Original** before you export.
 
-### With Studio One
+## The Studio One plug-in
 
-1. Export the part from Studio One as a MIDI file.
-2. Drop it on **Fix a MIDI**, choose the instrument, and export.
-3. Drag the fixed file back onto the track.
+The same repair, inside your song. It's a VST3 instrument that makes no sound: MIDI tracks go in, and the fixed parts come out to your instruments.
+
+**It hasn't been run in Studio One yet.** It passes tests in a VST3 host written for it, which plays a band through the built plug-in, on Windows, Mac and Linux. The steps below come from how Studio One routes other plug-ins, so menus may differ.
+
+### Install
+
+From **Actions › Desktop app › latest run › Artifacts**, download `Midigen-Plugin` for your system, unzip it, and copy `Midigen.vst3` to:
+
+| System | Folder |
+| --- | --- |
+| Windows | `C:\Program Files\Common Files\VST3` |
+| Mac | `/Library/Audio/Plug-Ins/VST3` |
+| Linux | `~/.vst3` |
+
+It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/Midigen.vst3` in Terminal. Then restart Studio One.
+
+### Fix several instruments at once
+
+1. Drag **Midigen** in from Instruments.
+2. On each MIDI track you want fixed, set the output to **Midigen** and give it a channel of its own: 1 for piano, 2 for bass, 10 for drums, and so on.
+3. Play the song through once. Midigen lists each part with its guess at the instrument. Correct any that are wrong.
+4. For each part, add an instrument track with the sound you want, set its input to **Midigen** on the same channel, and turn on its monitor button.
+5. Play again. Switch between **Fixed** and **Original** to compare. Record onto those tracks to keep the result as MIDI.
+
+Prefer files? **Save fixed MIDI** writes one file with a track per part, to drag onto your tracks. **Open a MIDI file** works too, without step 2.
+
+### Good to know
+
+- Edit a track and play that stretch again, and Midigen listens again. Soloing one part doesn't lose the others. What it heard is saved with your song.
+- **Fades** go out on CC 11. If your instrument doesn't respond, try CC 1 under **Fine-tune**: many orchestral libraries use the mod wheel.
+- If the pedal or fades don't reach your instrument live, use **Save fixed MIDI**. Not every DAW passes controllers on from a VST3 plug-in.
+- Some samples speak late, soft strings most of all. Under **More**, **Sound starts late by** sends that part's notes sooner to make up for it.
 
 ## Where the feel comes from
 
@@ -53,6 +84,8 @@ npm test
 npm run build            # writes midigen.html; commit it with your change
 npm install && npm run desktop         # the desktop app
 npm run desktop:build    # its installer, for the system you're on
+plugin/bundle.sh         # the Studio One plug-in, in plugin/out
+cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plugin/Cargo.toml
 ```
 
 | File | What it holds |
@@ -61,8 +94,10 @@ npm run desktop:build    # its installer, for the system you're on
 | `src/presets.js` | Instruments, styles, moods, grooves, beats, starting sketches |
 | `src/feel.js` | What was measured from real players |
 | `src/engine.js` | `generate(song)`: turns a song into notes and pedal moves |
-| `src/fix.js` | `fixPart(notes, cc, opts)`: repairs a played part |
+| `src/fix.js` | `fixBand(players, opts)`: repairs parts together |
+| `src/shape.js` | Fades, slurs, breaths and strums |
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/fixpage.js` | The two pages |
 | `src-tauri/` | The desktop window and its Save dialog |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` draws. `tests/host.rs` loads it as a DAW would |

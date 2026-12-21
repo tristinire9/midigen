@@ -1,5 +1,6 @@
 // The page: keeps the song, draws it, and turns every change into new music.
 import { parseChord, parseProgression, progressionText, diatonic, keyName } from './theory.js';
+import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from './engine.js';
 import { toMidi } from './midi.js';
@@ -78,6 +79,10 @@ function draw({ parts = true, text = true } = {}) {
 
   if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
   drawEditor(unit);
+  const fades = song.fades ?? { cc: 11, amount: 1 };
+  put($('fadeAmount'), fades.amount);
+  put($('fadeCc'), fades.cc);
+  $('fadeSay').textContent = fades.amount ? `CC ${fades.cc}` : 'off';
   $('ccSay').textContent = song.pedal.out === 'notes' ? 'longer notes' : `CC ${song.pedal.cc}`;
   drawPalette();
   drawStage(unit);
@@ -333,6 +338,8 @@ number('on', 0, 127, (s, v) => { s.pedal.on = v; });
 number('off', 0, 127, (s, v) => { s.pedal.off = v; });
 on('ccPick', 'change', (e) => { if (e.target.value) change((s) => { s.pedal.cc = +e.target.value; }); });
 on('gap', 'change', (e) => change((s) => { s.pedal.gap = +e.target.value; }));
+$('fadeCc').innerHTML = options(FADE_INPUTS.map((f) => [f.cc, `${f.cc}: ${f.name}`]));
+for (const [id, k] of [['fadeAmount', 'amount'], ['fadeCc', 'cc']]) on(id, 'change', (e) => change((s) => { s.fades = { cc: 11, amount: 1, ...s.fades, [k]: +e.target.value }; }));
 on('smooth', 'change', (e) => change((s) => { s.pedal.smooth = e.target.checked; }));
 for (const id of ['change', 'out']) on(id, 'change', (e) => change((s) => { s.pedal[id] = e.target.value; }));
 

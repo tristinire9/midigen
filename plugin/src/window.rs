@@ -267,7 +267,7 @@ impl Window {
                 ui.set_min_width(190.0);
                 ui.add(egui::Label::new(bold(&part.name, 15.0)).truncate()).on_hover_text(format!("Channel {}", part.channel));
             });
-            ComboBox::from_id_salt(("inst", part.channel)).width(220.0).height(360.0).selected_text(now.map_or("Working it out", |i| &i.name)).show_ui(ui, |ui| {
+            ComboBox::from_id_salt(("inst", part.channel)).width(220.0).height(230.0).selected_text(now.map_or("Working it out", |i| &i.name)).show_ui(ui, |ui| {
                 for i in instruments {
                     ui.selectable_value(&mut part.inst, i.id.clone(), &i.name);
                 }

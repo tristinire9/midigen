@@ -1,10 +1,11 @@
 //! Loads the built plug-in the way a DAW does, plays a song through it, and reads what comes out.
-//! `cargo test --test host -- --ignored window` opens its window under X11, to look at.
+//! Run `cargo build` first. `cargo test --test host -- --ignored window` opens its window under X11, to look at.
 #![allow(non_snake_case, non_upper_case_globals)]
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
@@ -102,6 +103,28 @@ impl IBStreamTrait for Stream {
     }
 }
 
+/// Turns of the plug-in's own knobs, which a DAW passes on to its audio side
+#[derive(Default, Clone)]
+struct Edits(Arc<Mutex<Vec<(u32, f64)>>>);
+impl Class for Edits {
+    type Interfaces = (IComponentHandler,);
+}
+impl IComponentHandlerTrait for Edits {
+    unsafe fn beginEdit(&self, _: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn performEdit(&self, id: ParamID, v: ParamValue) -> tresult {
+        self.0.lock().unwrap().push((id, v));
+        kResultOk
+    }
+    unsafe fn endEdit(&self, _: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn restartComponent(&self, _: int32) -> tresult {
+        kResultOk
+    }
+}
+
 const RATE: f64 = 48000.0;
 const BLOCK: usize = 512;
 const BPM: f64 = 100.0;
@@ -119,14 +142,21 @@ struct Daw {
     part: ComPtr<IComponent>,
     audio: ComPtr<IAudioProcessor>,
     edit: ComPtr<IEditController>,
+    edits: Edits,
+    _handler: ComWrapper<Edits>,
     _lib: &'static libloading::Library,
 }
 
 impl Daw {
     fn new() -> Self {
         let file = format!("{}midigen_plugin{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-        let me = std::env::current_exe().unwrap();
-        let path: PathBuf = me.parent().unwrap().parent().unwrap().join(file);
+        let path: PathBuf = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).with_file_name(if cfg!(debug_assertions) { "debug" } else { "release" }).join(file);
+        // cargo test doesn't make this file, so an old one could be tested by mistake
+        let made = std::fs::metadata(&path).and_then(|m| m.modified()).expect("run cargo build first");
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let f = f.unwrap();
+            assert!(f.metadata().unwrap().modified().unwrap() <= made, "{:?} is newer than the plug-in: run cargo build first", f.file_name());
+        }
         unsafe {
             // Kept loaded, as DAWs do
             let lib: &'static _ = Box::leak(Box::new(libloading::Library::new(&path).expect("build the plug-in first")));
@@ -147,7 +177,10 @@ impl Daw {
             let edit: ComPtr<IEditController> = part.cast().expect("one object is both halves");
             assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32), 1);
             assert_eq!(part.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kOutput as i32), 1);
-            Self { part, audio, edit, _lib: lib }
+            let edits = Edits::default();
+            let handler = ComWrapper::new(edits.clone());
+            assert_eq!(edit.setComponentHandler(handler.to_com_ptr::<IComponentHandler>().unwrap().as_ptr()), kResultOk);
+            Self { part, audio, edit, edits, _handler: handler, _lib: lib }
         }
     }
 
@@ -173,7 +206,7 @@ impl Daw {
             let start = from + (b * BLOCK) as f64 * per;
             let end = start + BLOCK as f64 * per;
             let (input, output) = (ComWrapper::new(Events::default()), ComWrapper::new(Events::default()));
-            let mut queues = vec![];
+            let mut queues: Vec<_> = self.edits.0.lock().unwrap().drain(..).map(|(id, v)| ComWrapper::new(Queue(id, 0, v)).to_com_ptr::<IParamValueQueue>().unwrap()).collect();
             for &(beat, channel, what) in song.iter().filter(|e| playing && e.0 >= start && e.0 < end) {
                 let at = ((beat - start) / per) as i32;
                 unsafe {
@@ -232,6 +265,20 @@ impl Daw {
             }
         }
         got
+    }
+
+    fn turn(&self, name: &str, to: f64) {
+        unsafe {
+            for i in 0..self.edit.getParameterCount() {
+                let mut info: ParameterInfo = std::mem::zeroed();
+                self.edit.getParameterInfo(i, &mut info);
+                let title: String = char::decode_utf16(info.title.iter().map(|c| *c as u16).take_while(|c| *c != 0)).map(|c| c.unwrap()).collect();
+                if title == name {
+                    return self.edits.0.lock().unwrap().push((info.id, to));
+                }
+            }
+        }
+        panic!("no {name}");
     }
 
     fn state(&self) -> Vec<u8> {
@@ -336,6 +383,14 @@ fn hears_a_band_then_plays_it_back_tighter() {
     let pedals = |l: &Line| l.iter().filter(|e| e.1 == 0 && matches!(e.2, Midi::Cc(64, 0))).count();
     assert!(pedals(&first) == 0 && pedals(&fixed) >= 3, "the pedal is cleared with each chord");
 
+    // Switched to Original, the song passes just as it was
+    h.turn("Play", 0.0);
+    let mut plain = h.play(&song, 0.0, 16.5, true);
+    plain.extend(h.play(&vec![], 0.0, 0.1, false));
+    assert_eq!(notes(&plain), notes(&song));
+    assert!((apart(&plain) - apart(&song)).abs() < 0.1);
+    h.turn("Play", 1.0);
+
     // Round a loop: every lap starts clean
     let mut loops: Line = vec![];
     for _ in 0..3 {
@@ -389,6 +444,8 @@ fn window() {
         for (i, at) in std::env::var("CLICKS").unwrap_or_default().split_whitespace().enumerate() {
             let (a, b) = at.split_once(',').unwrap();
             click(a.parse().unwrap(), b.parse().unwrap());
+            std::thread::sleep(Duration::from_millis(200));
+            h.play(&vec![], 0.0, 0.1, false);
             shoot(&format!("{dir}/w{}.png", i + 3));
         }
         view.removed();
