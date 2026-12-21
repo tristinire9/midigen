@@ -62,3 +62,22 @@ export function toMidi(result, { onlyPart } = {}) {
   const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, onlyPart ? 0 : 1, 0, tracks.length, PPQ >> 8, PPQ & 255];
   return Uint8Array.from([...head, ...tracks.flat()]);
 }
+
+/** Writes an opened file back with one part's notes, and its pedal if cc is given, replaced. */
+export function rewriteMidi(file, part, { notes, cc }, pedalIn = 64) {
+  const ch = part.channel - 1;
+  const tracks = file.tracks.map((events, track) => {
+    const out = events.filter((e) => !(cc && track === part.track && e.ch === ch && e.cc === pedalIn));
+    for (const p of file.parts) {
+      if (p.track !== track) continue;
+      const c = p.channel - 1;
+      for (const n of p === part ? notes : p.notes) {
+        out.push({ t: n.t, o: 4, b: [0x90 | c, n.p, n.v] }, { t: n.t + n.d, o: 2, b: [0x80 | c, n.p, 0] });
+      }
+    }
+    if (cc && track === part.track) for (const e of cc) out.push({ t: e.t, o: 3, b: [0xb0 | ch, e.cc, e.v] });
+    return chunk(out.map((e) => ({ ...e })), file.length);
+  });
+  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, file.format, 0, tracks.length, file.ppq >> 8, file.ppq & 255];
+  return Uint8Array.from([...head, ...tracks.flat()]);
+}

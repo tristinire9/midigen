@@ -46,3 +46,9 @@ node scripts/study/make.js /tmp/mine          # Midigen's own playing
 node scripts/study/piano.js /tmp/mine/piano   # measured the same way
 node scripts/study/drums.js /tmp/mine/drums
 ```
+
+## Fixing a take without flattening it
+
+`src/fix.js` splits each note's distance from the grid into the player's overall lean, their slow drift, and what's left. Lean and drift are kept, within limits. What's left passes almost untouched while it's as small as the players above, and is pulled in harder the further out it is.
+
+`test/fix.test.js` knocks good takes about by 32 ms and checks that they come back at least 38% closer to the original, still with natural looseness. `node scripts/study/check-fix.js path/to/groove` runs it over 436 real drum takes: the typical spread goes from 20 to 12 ms, and 69 takes are judged not to follow the click and left alone. Some of those may be tight takes in rhythms it doesn't recognise.

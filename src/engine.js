@@ -237,7 +237,7 @@ function makePart(part, ctx) {
 }
 
 // One pitch can't sound twice at once: the earlier note stops where the next begins
-function tidy(notes, length) {
+export function tidy(notes, length) {
   const last = new Map();
   const out = [];
   for (const n of [...notes].sort((a, b) => a.t - b.t || b.d - a.d)) {
@@ -287,7 +287,7 @@ function pedal({ song, chords, length, ms, tick, bar, human, groove, drift }) {
 
 // The controller messages for those moves. A real pedal travels, so instruments that
 // read half-pedalling hear it pass through; a plain on/off pedal switches midway.
-function footwork(moves, { song, ms, length }) {
+export function footwork(moves, { song, ms, length }) {
   const { cc, on, off, smooth } = song.pedal;
   const out = [];
   moves.forEach((m, i) => {
@@ -305,7 +305,7 @@ function footwork(moves, { song, ms, length }) {
 }
 
 // Holds each note for as long as the pedal would have held it
-function ringOn(notes, moves, length) {
+export function ringOn(notes, moves, length) {
   return notes.map((n) => {
     const end = n.t + n.d;
     let down = false;

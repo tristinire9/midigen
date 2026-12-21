@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The page may only call Midigen's own save_file command",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

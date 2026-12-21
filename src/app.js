@@ -5,12 +5,9 @@ import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from 
 import { toMidi } from './midi.js';
 import { zip } from './zip.js';
 import { makePlayer } from './audio.js';
+import { $, esc, options, named, within, on, html, fileName, save } from './ui.js';
+import { fixPage } from './fixpage.js';
 
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const options = (list) => list.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
-const named = (table) => options(Object.entries(table).map(([k, v]) => [k, v.name]));
-const within = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const STORE = 'midigen-song';
 
 let song = starterSong('lateNight');
@@ -24,7 +21,10 @@ const future = [];
 let lastTag = '';
 let lastAt = 0;
 
-const player = makePlayer(() => result);
+const opened = new Set(); // parts showing their extra settings
+let page = 'create';
+const player = makePlayer(() => (page === 'fix' && fixer.playing()) || result);
+const fixer = fixPage({ player, frame: () => { if (!player.playing) frame(); } });
 
 /** Every change goes through here: remembers it for undo, then redraws. */
 function change(fn, { tag = '', parts = true, text = true } = {}) {
@@ -46,11 +46,6 @@ function step(from, to) {
   lastTag = '';
   draw();
 }
-
-// Leaves the page alone when nothing changed: replacing a button between press and
-// release would swallow the click
-const shown = {};
-const html = (id, code) => { if (shown[id] !== code) $(id).innerHTML = shown[id] = code; };
 
 // A field being typed in keeps what's typed
 const put = (el, v) => { if (document.activeElement !== el || el.type === 'range' || el.tagName === 'SELECT') el.value = v; };
@@ -78,11 +73,12 @@ function draw({ parts = true, text = true } = {}) {
   for (const id of ['cc', 'on', 'off', 'change', 'gap', 'out']) put($(id), song.pedal[id]);
   $('smooth').checked = song.pedal.smooth;
   $('ccPick').value = PEDAL_INPUTS.some((p) => p.cc === song.pedal.cc) ? song.pedal.cc : '';
-  for (const id of ['cc', 'ccPick', 'on', 'off', 'flip', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
+  for (const id of ['cc', 'ccPick', 'on', 'off', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
   $('ccMsg').textContent = pedalNote();
 
   if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
   drawEditor(unit);
+  $('ccSay').textContent = song.pedal.out === 'notes' ? 'longer notes' : `CC ${song.pedal.cc}`;
   drawPalette();
   drawStage(unit);
   if (parts) drawParts();
@@ -93,7 +89,7 @@ const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume',
 function pedalNote() {
   const { cc, on, off, out } = song.pedal;
   const users = result.parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
-  if (!users) return 'No part has its pedal on. Turn it on under Parts.';
+  if (!users) return 'No part has its pedal on. Turn it on under More in Parts.';
   if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
   if (on === off) return 'Up and down send the same value, so the pedal will never move.';
   return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
@@ -101,13 +97,14 @@ function pedalNote() {
 
 function drawEditor(unit) {
   const c = song.chords[picked];
+  $('cWhich').textContent = c.n || 'empty';
   put($('cName'), c.n);
   put($('cLen'), +(c.len / unit).toFixed(3));
   $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
   const n = Math.round(c.nudge * 8);
   $('cNudge').value = n;
   $('cNudge').disabled = picked === 0;
-  $('cNudgeOut').textContent = picked === 0 ? 'the first chord starts on the beat' : n
+  $('cNudgeOut').textContent = picked === 0 ? 'always on the beat' : n
     ? `${['a 32nd', 'a 16th', 'a dotted 16th', 'an eighth'][Math.abs(n) - 1]} ${n < 0 ? 'early' : 'late'}` : 'on the beat';
   const bad = song.chords.filter((x) => !parseChord(x.n));
   $('cMsg').textContent = bad.length ? `Can't read ${bad.map((x) => `“${x.n}”`).join(', ')}, so it plays as silence. Try Am, Cmaj7 or G7/B.` : '';
@@ -117,7 +114,7 @@ function drawEditor(unit) {
 }
 
 function drawPalette() {
-  html('palette', diatonic(songKey(song), $('sevenths').checked).map((n) => `<button type="button" data-n="${n}">${n}</button>`).join(''));
+  html('palette', diatonic(songKey(song), song.chords.some((c) => /7|9|11|13/.test(c.n))).map((n) => `<button type="button" data-n="${n}">${n}</button>`).join(''));
 }
 
 const colourOf = (i) => `var(--c${i % 6})`;
@@ -142,7 +139,7 @@ function drawStage(unit) {
   const all = tuned.flatMap(({ p }) => p.notes.map((n) => n.p));
   const lo = all.length ? Math.min(...all) - 2 : 48;
   const hi = all.length ? Math.max(...all) + 2 : 72;
-  const row = 270 / Math.max(24, hi - lo + 1);
+  const row = 230 / Math.max(24, hi - lo + 1);
   const y = (p) => +((hi - p) * row).toFixed(1);
   const rollH = Math.round((hi - lo + 1) * row);
   const pedalY = rollH + (kits.length ? 44 : 0);
@@ -172,19 +169,22 @@ function drawParts() {
   html('parts', song.parts.map((p, i) => {
     const I = INSTRUMENTS[p.inst];
     const id = (k) => `id="p${p.id}-${k}" data-part="${p.id}" data-k="${k}"`;
-    const sel = (k, list) => `<select ${id(k)}>${list.map(([v, n]) => `<option value="${v}"${String(p[k]) === String(v) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    const sel = (k, list, label) => `<select ${id(k)}${label ? ` aria-label="${label}"` : ''}>${list.map(([v, n]) => `<option value="${v}"${String(p[k]) === String(v) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    const more = opened.has(p.id);
     return `<div class="part${p.mute ? ' off' : ''}">
-      <label><b style="background:${colourOf(i)}"></b>Instrument ${sel('inst', Object.entries(INSTRUMENTS).map(([k, v]) => [k, v.name]))}</label>
-      <label>Playing style ${sel('style', stylesFor(p.inst).map((k) => [k, STYLES[k]]))}</label>
-      <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
-      ${I.drums ? '<span></span>' : `<label>Octave ${sel('octave', [[-2, '−2'], [-1, '−1'], [0, 'Normal'], [1, '+1'], [2, '+2']])}</label>`}
-      <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
-      <div class="row">
-        ${I.drums ? '' : `<label class="check"><input type="checkbox" ${id('pedal')}${p.pedal ? ' checked' : ''}> Pedal</label>`}
-        <label class="check"><input type="checkbox" ${id('mute')}${p.mute ? ' checked' : ''}> Mute</label>
-        <button type="button" ${id('save')} aria-label="Export ${esc(I.name)}">Export</button>
-        <button type="button" ${id('remove')} aria-label="Remove ${esc(I.name)}"${song.parts.length === 1 ? ' disabled' : ''}>Remove</button>
-      </div></div>`;
+      <div class="row"><b style="background:${colourOf(i)}"></b>
+        ${sel('inst', Object.entries(INSTRUMENTS).map(([k, v]) => [k, v.name]), 'Instrument')}
+        ${sel('style', stylesFor(p.inst).map((k) => [k, STYLES[k]]), 'Playing style')}
+        <button type="button" ${id('mute')} aria-pressed="${p.mute}">Mute</button>
+        <button type="button" class="quiet" ${id('more')} aria-expanded="${more}" aria-label="More for ${esc(I.name)}">${more ? 'Less' : 'More'}</button>
+      </div>${more ? `<div class="more">
+        <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
+        ${I.drums ? '<span></span>' : `<label>Octave ${sel('octave', [[-2, '−2'], [-1, '−1'], [0, 'Normal'], [1, '+1'], [2, '+2']])}</label>`}
+        <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
+        ${I.drums ? '<span></span>' : `<label class="check"><input type="checkbox" ${id('pedal')}${p.pedal ? ' checked' : ''}> Sustain pedal</label>`}
+        <button type="button" ${id('save')}>Export this part</button>
+        <button type="button" ${id('remove')}${song.parts.length === 1 ? ' disabled' : ''}>Remove</button>
+      </div>` : ''}</div>`;
   }).join(''));
   $('add').disabled = song.parts.length >= 12;
   if (/^p\d/.test(focus)) $(focus)?.focus({ preventScroll: true });
@@ -196,10 +196,9 @@ $('mood').innerHTML = named(MOODS);
 $('groove').innerHTML = named(GROOVES);
 $('beat').innerHTML = options(Object.entries(BEATS).map(([k, v]) => [k, `${v.name}, ${v.meter.join('/')}`]));
 $('ccPick').innerHTML = `<option value="">Other</option>${options(PEDAL_INPUTS.map((p) => [p.cc, `${p.cc}: ${p.name}`]))}`;
-$('add').innerHTML = `<option value="">Pick an instrument</option>${named(INSTRUMENTS)}`;
+$('add').innerHTML = `<option value="">Add a part</option>${named(INSTRUMENTS)}`;
 $('key').innerHTML = options([['auto', 'Work it out'], ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, t) => [`${t}:${mode}`, keyName({ tonic: t, mode })]))]);
 
-const on = (id, type, fn) => $(id).addEventListener(type, fn);
 // Whole numbers in range; anything half-typed is ignored until it makes sense
 const number = (id, lo, hi, set) => {
   on(id, 'input', () => {
@@ -246,22 +245,22 @@ on('cRight', 'click', () => move(1));
 on('cCopy', 'click', () => change((s) => { s.chords.splice(picked + 1, 0, { ...s.chords[picked] }); picked += 1; }));
 on('cDel', 'click', () => change((s) => { s.chords.splice(picked, 1); }));
 on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
-on('sevenths', 'change', drawPalette);
 on('palette', 'click', (e) => {
   const n = e.target.dataset.n;
   if (n) change((s) => { s.chords.splice(picked + 1, 0, { n, len: barOf(s.beat), nudge: 0 }); picked += 1; });
 });
 on('text', 'input', (e) => {
   const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
-  $('tMsg').textContent = bad.length ? `Left out: ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
-  if (!chords.length) return;
+  const note = bad.length ? `Can't read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
+  if (!chords.length) { $('cMsg').textContent = note; return; }
   change((s) => {
     // Early and late chords keep their timing while the rest is rewritten
     chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
     s.chords = chords;
   }, { tag: 'text', parts: false, text: false });
+  $('cMsg').textContent = note;
 });
-on('text', 'blur', () => { $('tMsg').textContent = ''; draw({ parts: false }); });
+on('text', 'blur', () => draw({ parts: false }));
 on('suggest', 'click', () => change((s) => {
   s.chords = suggest(s.mood, s.key === 'auto' ? null : songKey(s), takes++, barOf(s.beat));
   picked = 0;
@@ -311,12 +310,14 @@ on('parts', 'change', (e) => {
     const i = s.parts.findIndex((p) => p.id === +part);
     const p = s.parts[i];
     if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { level: p.level, density: p.density, mute: p.mute });
-    else if (k === 'pedal' || k === 'mute') p[k] = e.target.checked;
+    else if (k === 'pedal') p[k] = e.target.checked;
     else p[k] = k === 'style' ? e.target.value : +e.target.value;
   });
 });
 on('parts', 'click', (e) => {
   const { part, k } = e.target.dataset;
+  if (k === 'more') { if (!opened.delete(+part)) opened.add(+part); drawParts(); }
+  if (k === 'mute') change((s) => { const p = s.parts.find((x) => x.id === +part); p.mute = !p.mute; });
   if (k === 'remove') change((s) => { s.parts = s.parts.filter((p) => p.id !== +part); });
   if (k === 'save') saveMidi(+part);
 });
@@ -334,54 +335,52 @@ on('ccPick', 'change', (e) => { if (e.target.value) change((s) => { s.pedal.cc =
 on('gap', 'change', (e) => change((s) => { s.pedal.gap = +e.target.value; }));
 on('smooth', 'change', (e) => change((s) => { s.pedal.smooth = e.target.checked; }));
 for (const id of ['change', 'out']) on(id, 'change', (e) => change((s) => { s.pedal[id] = e.target.value; }));
-on('flip', 'click', () => change((s) => { [s.pedal.on, s.pedal.off] = [s.pedal.off, s.pedal.on]; }));
 
 // ---- Export
-const fileName = (s) => s.normalize('NFKD').replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'midigen';
-// On claude.ai a page can only save through this, and it doesn't take .mid files
-const hosted = window.claude?.use ? Promise.resolve(window.claude.use('downloads')).catch(() => null) : null;
+const say = ([text, ok]) => { $('saveMsg').textContent = text; $('saveMsg').classList.toggle('ok', ok); };
+const NOTHING = ['Every part is muted, so there’s nothing to export', false];
 
-function say(text, ok) {
-  $('saveMsg').textContent = text;
-  $('saveMsg').classList.toggle('ok', !!ok);
-}
-
-async function save(name, data) {
-  if (!hosted) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data], { type: name.endsWith('.zip') ? 'application/zip' : 'audio/midi' }));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    return say(`Saved ${name}`, true);
-  }
-  const zipped = name.endsWith('.zip');
-  const file = zipped ? name : name.replace(/\.mid$/, '.zip');
-  const downloads = await hosted;
-  if (!downloads) return say('This view can’t save files. Open the page on claude.ai in a browser, or use the downloaded version of Midigen.');
-  try {
-    await downloads.save({ filename: file, data: zipped ? data : zip([{ name, data }]) });
-    say(`Saved ${file}. Unzip it to get the MIDI.`, true);
-  } catch (err) {
-    say({ declined: 'Not saved', rate_limited: 'Another save is still open. Finish that one, then try again.' }[err?.code] ?? 'That file couldn’t be saved here');
-  }
-}
-
-function saveMidi(part) {
+async function saveMidi(part) {
   const p = result.parts.find((x) => x.id === part);
-  save(`${fileName(song.title)}${p ? `-${fileName(p.name)}` : ''}.mid`, toMidi(result, { onlyPart: part }));
+  say(await save(`${fileName(song.title)}${p ? `-${fileName(p.name)}` : ''}.mid`, toMidi(result, { onlyPart: part })));
 }
-const NOTHING = 'Every part is muted, so there’s nothing to export';
+on('export', 'click', () => {
+  if (page === 'fix') return fixer.save();
+  say(['', true]);
+  $('exporter').showModal();
+});
+on('exClose', 'click', () => $('exporter').close());
 on('saveAll', 'click', () => (result.parts.some((p) => !p.mute) ? saveMidi() : say(NOTHING)));
-on('saveEach', 'click', () => {
+on('saveEach', 'click', async () => {
   const base = fileName(song.title);
   const live = result.parts.filter((p) => !p.mute);
   if (!live.length) return say(NOTHING);
-  save(`${base}-parts.zip`, zip(live.map((p, i) => ({ name: `${base}-${i + 1}-${fileName(p.name)}.mid`, data: toMidi(result, { onlyPart: p.id }) }))));
+  say(await save(`${base}-parts.zip`, zip(live.map((p, i) => ({ name: `${base}-${i + 1}-${fileName(p.name)}.mid`, data: toMidi(result, { onlyPart: p.id }) })))));
 });
+
+// ---- Pages
+function show(to) {
+  if (player.playing) toggle();
+  page = to;
+  player.seek(0);
+  for (const [id, name] of [['create', 'goCreate'], ['fix', 'goFix']]) { $(id).hidden = id !== to; $(name).setAttribute('aria-pressed', id === to); }
+  for (const el of ['undo', 'redo']) $(el).hidden = to === 'fix';
+  document.querySelector('.tempo').hidden = to === 'fix';
+  if (to === 'fix') fixer.show(); else { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
+  frame();
+}
+on('goCreate', 'click', () => show('create'));
+on('goFix', 'click', () => show('fix'));
+// Click away from an open Fine-tune panel to close it
+addEventListener('pointerdown', (e) => { for (const d of document.querySelectorAll('.pop[open]')) if (!d.contains(e.target)) d.open = false; });
 
 // ---- Playing
 function frame() {
+  if (page === 'fix') {
+    fixer.frame();
+    if (player.playing) requestAnimationFrame(frame);
+    return;
+  }
   const at = (player.tick / 480) * px;
   $('head').style.transform = `translateX(${at}px)`;
   if (!player.playing) return;
@@ -390,6 +389,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 function toggle() {
+  if (page === 'fix' && !fixer.playing()) return;
   if (player.playing) player.stop(); else player.play();
   $('play').textContent = player.playing ? 'Stop' : 'Play';
   frame();
@@ -404,15 +404,16 @@ on('zoomIn', 'click', () => zoomTo(zoom * 1.5));
 on('zoomOut', 'click', () => zoomTo(zoom / 1.5));
 addEventListener('keydown', (e) => {
   const el = e.target;
+  if ($('exporter').open) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(checkbox|range)$/.test(el.type)) return;
-  if (e.code === 'Space' && el.tagName !== 'BUTTON' && el.type !== 'checkbox') { e.preventDefault(); toggle(); }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) step(future, past); else step(past, future); }
+  if (e.code === 'Space' && !/^(BUTTON|SUMMARY)$/.test(el.tagName) && el.type !== 'checkbox') { e.preventDefault(); toggle(); }
+  if (page === 'create' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) step(future, past); else step(past, future); }
 });
 
 // ---- Starting up
-function start(kept) {
-  let saved = kept?.song;
-  try { saved ??= JSON.parse(localStorage.getItem(STORE)); } catch { /* start fresh */ }
+function start() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(STORE)); } catch { /* start fresh */ }
   if (saved) {
     const blank = song;
     try {
@@ -423,12 +424,10 @@ function start(kept) {
   draw();
   let width = $('scroller').clientWidth;
   const watch = new ResizeObserver(() => {
-    if ($('scroller').clientWidth === width) return;
+    if (!$('scroller').clientWidth || $('scroller').clientWidth === width) return;
     width = $('scroller').clientWidth;
     drawStage(unitOf(song.beat));
   });
   watch.observe($('scroller'));
 }
-const hot = window.claude?.hot;
-hot?.snapshot?.(() => ({ song }));
-if (hot?.ready) hot.ready(start); else start(hot?.data);
+start();
