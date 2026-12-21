@@ -1,0 +1,434 @@
+// The page: keeps the song, draws it, and turns every change into new music.
+import { parseChord, parseProgression, progressionText, diatonic, keyName } from './theory.js';
+import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
+import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from './engine.js';
+import { toMidi } from './midi.js';
+import { zip } from './zip.js';
+import { makePlayer } from './audio.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const options = (list) => list.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
+const named = (table) => options(Object.entries(table).map(([k, v]) => [k, v.name]));
+const within = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const STORE = 'midigen-song';
+
+let song = starterSong('lateNight');
+let result;
+let picked = 0;
+let zoom = 1;
+let takes = 0;
+let px = 40; // width of a quarter note
+const past = [];
+const future = [];
+let lastTag = '';
+let lastAt = 0;
+
+const player = makePlayer(() => result);
+
+/** Every change goes through here: remembers it for undo, then redraws. */
+function change(fn, { tag = '', parts = true, text = true } = {}) {
+  const now = Date.now();
+  // One drag of a slider is one step back, not fifty
+  if (!tag || tag !== lastTag || now - lastAt > 900) past.push(JSON.stringify(song));
+  if (past.length > 100) past.shift();
+  lastTag = tag;
+  lastAt = now;
+  future.length = 0;
+  fn(song);
+  draw({ parts, text });
+}
+
+function step(from, to) {
+  if (!from.length) return;
+  to.push(JSON.stringify(song));
+  song = JSON.parse(from.pop());
+  lastTag = '';
+  draw();
+}
+
+// Leaves the page alone when nothing changed: replacing a button between press and
+// release would swallow the click
+const shown = {};
+const html = (id, code) => { if (shown[id] !== code) $(id).innerHTML = shown[id] = code; };
+
+// A field being typed in keeps what's typed
+const put = (el, v) => { if (document.activeElement !== el || el.type === 'range' || el.tagName === 'SELECT') el.value = v; };
+
+function draw({ parts = true, text = true } = {}) {
+  picked = within(picked, 0, song.chords.length - 1);
+  result = generate(song);
+  const unit = unitOf(song.beat);
+  const six = unit === 0.5;
+
+  for (const id of ['mood', 'groove', 'beat', 'swing', 'human', 'bpm', 'key', 'title']) put($(id), song[id]);
+  $('swingOut').textContent = six ? 'not in 6/8' : +song.swing === 50 ? 'straight' : `${song.swing}%`;
+  $('swing').disabled = six;
+  $('humanOut').textContent = song.human === 0 ? 'on the grid' : song.human === 50 ? 'like the players' : song.human < 50 ? 'tighter' : 'looser';
+  $('colour').checked = song.colour;
+  $('programs').checked = song.programs;
+  $('undo').disabled = !past.length;
+  $('redo').disabled = !future.length;
+  $('dawBpm').textContent = `${song.bpm} BPM`;
+
+  const notes = result.parts.filter((p) => !p.mute).reduce((n, p) => n + p.notes.length, 0);
+  const bars = +(result.length / result.bar).toFixed(2);
+  $('facts').textContent = `${keyName(result.key)}, ${result.meter.join('/')}, ${bars} bar${bars === 1 ? '' : 's'}, ${notes} notes`;
+
+  for (const id of ['cc', 'on', 'off', 'change', 'gap', 'out']) put($(id), song.pedal[id]);
+  $('smooth').checked = song.pedal.smooth;
+  $('ccPick').value = PEDAL_INPUTS.some((p) => p.cc === song.pedal.cc) ? song.pedal.cc : '';
+  for (const id of ['cc', 'ccPick', 'on', 'off', 'flip', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
+  $('ccMsg').textContent = pedalNote();
+
+  if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
+  drawEditor(unit);
+  drawPalette();
+  drawStage(unit);
+  if (parts) drawParts();
+  try { localStorage.setItem(STORE, JSON.stringify(song)); } catch { /* private window: nothing kept */ }
+}
+
+const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
+function pedalNote() {
+  const { cc, on, off, out } = song.pedal;
+  const users = result.parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
+  if (!users) return 'No part has its pedal on. Turn it on under Parts.';
+  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
+  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
+  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
+}
+
+function drawEditor(unit) {
+  const c = song.chords[picked];
+  put($('cName'), c.n);
+  put($('cLen'), +(c.len / unit).toFixed(3));
+  $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
+  const n = Math.round(c.nudge * 8);
+  $('cNudge').value = n;
+  $('cNudge').disabled = picked === 0;
+  $('cNudgeOut').textContent = picked === 0 ? 'the first chord starts on the beat' : n
+    ? `${['a 32nd', 'a 16th', 'a dotted 16th', 'an eighth'][Math.abs(n) - 1]} ${n < 0 ? 'early' : 'late'}` : 'on the beat';
+  const bad = song.chords.filter((x) => !parseChord(x.n));
+  $('cMsg').textContent = bad.length ? `Can't read ${bad.map((x) => `“${x.n}”`).join(', ')}, so it plays as silence. Try Am, Cmaj7 or G7/B.` : '';
+  $('cLeft').disabled = picked === 0;
+  $('cRight').disabled = picked === song.chords.length - 1;
+  $('cDel').disabled = song.chords.length === 1;
+}
+
+function drawPalette() {
+  html('palette', diatonic(songKey(song), $('sevenths').checked).map((n) => `<button type="button" data-n="${n}">${n}</button>`).join(''));
+}
+
+const colourOf = (i) => `var(--c${i % 6})`;
+
+function drawStage(unit) {
+  const total = result.length / 480;
+  const fit = $('scroller').clientWidth - 2 * parseFloat(getComputedStyle($('lane')).marginLeft);
+  px = Math.max(fit / total, 20) * zoom;
+  const w = Math.floor(total * px);
+  const x = (t) => +((t / 480) * px).toFixed(1);
+  $('lane').style.width = `${w}px`;
+
+  const focus = document.activeElement?.dataset?.chord;
+  html('chords', result.chords.map((c, i) => `<div class="ch${i === picked ? ' on' : ''}${parseChord(c.n) ? '' : ' bad'}" style="left:${x(c.s * 480)}px;width:${x((c.e - c.s) * 480)}px"><button type="button" data-chord="${i}" aria-pressed="${i === picked}" title="${esc(c.n)}">${esc(c.n || '?')}<small>${+(c.len / unit).toFixed(2)}${c.nudge ? (c.nudge < 0 ? ', early' : ', late') : ''}</small></button><i data-size="${i}"></i></div>`).join(''));
+  if (focus !== undefined) document.querySelector(`[data-chord="${focus}"]`)?.focus({ preventScroll: true });
+
+  // Piano roll, then a strip for the drums, then the pedal
+  const live = result.parts.map((p, i) => ({ p, i })).filter(({ p }) => !p.mute);
+  const tuned = live.filter(({ p }) => !p.drums);
+  const kits = live.filter(({ p }) => p.drums);
+  const pedals = tuned.filter(({ p }) => p.pedal.length);
+  const all = tuned.flatMap(({ p }) => p.notes.map((n) => n.p));
+  const lo = all.length ? Math.min(...all) - 2 : 48;
+  const hi = all.length ? Math.max(...all) + 2 : 72;
+  const row = 270 / Math.max(24, hi - lo + 1);
+  const y = (p) => +((hi - p) * row).toFixed(1);
+  const rollH = Math.round((hi - lo + 1) * row);
+  const pedalY = rollH + (kits.length ? 44 : 0);
+  const h = pedalY + (pedals.length ? 34 : 0) + 24;
+  const s = [];
+  for (let p = lo; p <= hi; p++) if ([1, 3, 6, 8, 10].includes(p % 12)) s.push(`<rect x="0" y="${y(p)}" width="${w}" height="${row.toFixed(1)}" fill="var(--line)" opacity=".35"/>`);
+  for (let t = 0, n = 1; t < result.length; t += result.bar, n++) {
+    s.push(`<path d="M${x(t)} 0V${h}" stroke="var(--line)" stroke-width="1.5"/>`);
+    if (x(result.bar) > 30 || n % 4 === 1) s.push(`<text x="${x(t) + 5}" y="${h - 7}">${n}</text>`);
+  }
+  const box = (n, yy, hh, i, o) => `<rect x="${x(n.t)}" y="${yy.toFixed(1)}" width="${Math.max(2, x(n.d) - 1)}" height="${hh.toFixed(1)}" rx="1.5" fill="${colourOf(i)}" opacity="${o.toFixed(2)}"/>`;
+  for (const { p, i } of pedals) for (const n of p.heard) s.push(box(n, y(n.p), row, i, 0.2));
+  for (const { p, i } of tuned) for (const n of p.notes) s.push(box(n, y(n.p), Math.max(3, row - 0.6), i, 0.4 + (n.v / 127) * 0.6));
+  const pieces = [51, 46, 42, 44, 39, 38, 37, 36];
+  for (const { p, i } of kits) for (const n of p.notes) s.push(box({ t: n.t, d: 40 }, rollH + 4 + Math.max(0, pieces.indexOf(n.p)) * 4.6, 4, i, 0.25 + (n.v / 127) * 0.75));
+  if (pedals.length) {
+    // One foot: every pedalled part moves together, so one lane shows them all
+    const m = pedals[0].p.pedal;
+    for (let k = 0; k + 1 < m.length; k += 2) s.push(`<rect x="${x(m[k].t)}" y="${pedalY + 12}" width="${Math.max(2, x(m[k + 1].t - m[k].t))}" height="16" rx="2" fill="var(--ink)" opacity=".75"/>`);
+    s.push(`<text x="7" y="${pedalY + 25}" style="fill:var(--bg);font-weight:600">Pedal</text>`);
+  }
+  html('roll', `<svg width="${w}" height="${h}" role="img" aria-label="Piano roll of the generated notes">${s.join('')}</svg>`);
+}
+
+function drawParts() {
+  const focus = document.activeElement?.id;
+  html('parts', song.parts.map((p, i) => {
+    const I = INSTRUMENTS[p.inst];
+    const id = (k) => `id="p${p.id}-${k}" data-part="${p.id}" data-k="${k}"`;
+    const sel = (k, list) => `<select ${id(k)}>${list.map(([v, n]) => `<option value="${v}"${String(p[k]) === String(v) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    return `<div class="part${p.mute ? ' off' : ''}">
+      <label><b style="background:${colourOf(i)}"></b>Instrument ${sel('inst', Object.entries(INSTRUMENTS).map(([k, v]) => [k, v.name]))}</label>
+      <label>Playing style ${sel('style', stylesFor(p.inst).map((k) => [k, STYLES[k]]))}</label>
+      <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
+      ${I.drums ? '<span></span>' : `<label>Octave ${sel('octave', [[-2, '−2'], [-1, '−1'], [0, 'Normal'], [1, '+1'], [2, '+2']])}</label>`}
+      <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
+      <div class="row">
+        ${I.drums ? '' : `<label class="check"><input type="checkbox" ${id('pedal')}${p.pedal ? ' checked' : ''}> Pedal</label>`}
+        <label class="check"><input type="checkbox" ${id('mute')}${p.mute ? ' checked' : ''}> Mute</label>
+        <button type="button" ${id('save')} aria-label="Export ${esc(I.name)}">Export</button>
+        <button type="button" ${id('remove')} aria-label="Remove ${esc(I.name)}"${song.parts.length === 1 ? ' disabled' : ''}>Remove</button>
+      </div></div>`;
+  }).join(''));
+  $('add').disabled = song.parts.length >= 12;
+  if (/^p\d/.test(focus)) $(focus)?.focus({ preventScroll: true });
+}
+
+// ---- Feel
+$('starter').innerHTML = `<option value="">Pick a sketch</option>${named(STARTERS)}`;
+$('mood').innerHTML = named(MOODS);
+$('groove').innerHTML = named(GROOVES);
+$('beat').innerHTML = options(Object.entries(BEATS).map(([k, v]) => [k, `${v.name}, ${v.meter.join('/')}`]));
+$('ccPick').innerHTML = `<option value="">Other</option>${options(PEDAL_INPUTS.map((p) => [p.cc, `${p.cc}: ${p.name}`]))}`;
+$('add').innerHTML = `<option value="">Pick an instrument</option>${named(INSTRUMENTS)}`;
+$('key').innerHTML = options([['auto', 'Work it out'], ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, t) => [`${t}:${mode}`, keyName({ tonic: t, mode })]))]);
+
+const on = (id, type, fn) => $(id).addEventListener(type, fn);
+// Whole numbers in range; anything half-typed is ignored until it makes sense
+const number = (id, lo, hi, set) => {
+  on(id, 'input', () => {
+    const v = Number($(id).value);
+    if ($(id).value !== '' && Number.isInteger(v) && v >= lo && v <= hi) change((s) => set(s, v), { tag: id, parts: false });
+  });
+  on(id, 'blur', () => draw({ parts: false }));
+};
+
+on('starter', 'change', (e) => {
+  const id = e.target.value;
+  if (id) change(() => { song = starterSong(id); picked = 0; });
+  e.target.value = '';
+});
+on('mood', 'change', (e) => change((s) => { s.mood = e.target.value; takes = 0; }));
+on('groove', 'change', (e) => change((s) => { s.groove = e.target.value; s.swing = Math.round(GROOVES[s.groove].swing8 * 100); }));
+on('beat', 'change', (e) => change((s) => {
+  // Chords keep their number of bars when the time signature changes
+  const k = barOf(e.target.value) / barOf(s.beat);
+  s.beat = e.target.value;
+  if (k !== 1) for (const c of s.chords) c.len *= k;
+}));
+for (const id of ['swing', 'human']) on(id, 'input', (e) => change((s) => { s[id] = +e.target.value; }, { tag: id, parts: false }));
+number('bpm', 30, 260, (s, v) => { s.bpm = v; });
+on('take', 'click', () => change((s) => { s.seed += 1; }));
+on('undo', 'click', () => step(past, future));
+on('redo', 'click', () => step(future, past));
+on('title', 'input', (e) => change((s) => { s.title = e.target.value; }, { tag: 'title', parts: false }));
+on('programs', 'change', (e) => change((s) => { s.programs = e.target.checked; }));
+on('colour', 'change', (e) => change((s) => { s.colour = e.target.checked; }));
+
+// ---- Chords
+const len = (v) => within(v, 0.25, 64);
+on('cName', 'input', (e) => change((s) => { s.chords[picked].n = e.target.value.trim(); }, { tag: `name${picked}`, parts: false }));
+on('cLen', 'input', (e) => {
+  const v = Number(e.target.value);
+  if (v > 0) change((s) => { s.chords[picked].len = len(v * unitOf(s.beat)); }, { tag: `len${picked}`, parts: false });
+});
+on('cLen', 'blur', () => draw({ parts: false }));
+on('cNudge', 'input', (e) => change((s) => { s.chords[picked].nudge = +e.target.value / 8; }, { tag: `nudge${picked}`, parts: false }));
+const move = (d) => change((s) => { const [c] = s.chords.splice(picked, 1); picked += d; s.chords.splice(picked, 0, c); });
+on('cLeft', 'click', () => move(-1));
+on('cRight', 'click', () => move(1));
+on('cCopy', 'click', () => change((s) => { s.chords.splice(picked + 1, 0, { ...s.chords[picked] }); picked += 1; }));
+on('cDel', 'click', () => change((s) => { s.chords.splice(picked, 1); }));
+on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
+on('sevenths', 'change', drawPalette);
+on('palette', 'click', (e) => {
+  const n = e.target.dataset.n;
+  if (n) change((s) => { s.chords.splice(picked + 1, 0, { n, len: barOf(s.beat), nudge: 0 }); picked += 1; });
+});
+on('text', 'input', (e) => {
+  const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
+  $('tMsg').textContent = bad.length ? `Left out: ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
+  if (!chords.length) return;
+  change((s) => {
+    // Early and late chords keep their timing while the rest is rewritten
+    chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
+    s.chords = chords;
+  }, { tag: 'text', parts: false, text: false });
+});
+on('text', 'blur', () => { $('tMsg').textContent = ''; draw({ parts: false }); });
+on('suggest', 'click', () => change((s) => {
+  s.chords = suggest(s.mood, s.key === 'auto' ? null : songKey(s), takes++, barOf(s.beat));
+  picked = 0;
+}));
+
+on('chords', 'click', (e) => {
+  const b = e.target.closest('[data-chord]');
+  if (!b) return;
+  picked = +b.dataset.chord;
+  draw({ parts: false });
+});
+on('chords', 'pointerdown', (e) => {
+  const i = e.target.dataset.size;
+  if (i === undefined) return;
+  e.preventDefault();
+  picked = +i;
+  const from = e.clientX;
+  const was = song.chords[picked].len;
+  const scale = px; // the lane rescales as the song grows; the drag shouldn't
+  const go = (m) => {
+    const v = len(Math.max(0.5, Math.round((was + (m.clientX - from) / scale) * 2) / 2));
+    if (v !== song.chords[picked].len) change((s) => { s.chords[picked].len = v; }, { tag: `drag${from}-${picked}`, parts: false });
+  };
+  const end = () => {
+    removeEventListener('pointermove', go);
+    removeEventListener('pointerup', end);
+    removeEventListener('pointercancel', end);
+    lastTag = '';
+    draw({ parts: false });
+  };
+  addEventListener('pointermove', go);
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+});
+
+// ---- Parts
+on('parts', 'input', (e) => {
+  const { part, k } = e.target.dataset;
+  if (k !== 'level') return;
+  e.target.parentElement.querySelector('output').textContent = `${e.target.value}%`;
+  change((s) => { s.parts.find((p) => p.id === +part).level = +e.target.value; }, { tag: `level${part}`, parts: false });
+});
+on('parts', 'change', (e) => {
+  const { part, k } = e.target.dataset;
+  if (!part || k === 'level') return;
+  change((s) => {
+    const i = s.parts.findIndex((p) => p.id === +part);
+    const p = s.parts[i];
+    if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { level: p.level, density: p.density, mute: p.mute });
+    else if (k === 'pedal' || k === 'mute') p[k] = e.target.checked;
+    else p[k] = k === 'style' ? e.target.value : +e.target.value;
+  });
+});
+on('parts', 'click', (e) => {
+  const { part, k } = e.target.dataset;
+  if (k === 'remove') change((s) => { s.parts = s.parts.filter((p) => p.id !== +part); });
+  if (k === 'save') saveMidi(+part);
+});
+on('add', 'change', (e) => {
+  const inst = e.target.value;
+  if (inst) change((s) => { s.parts.push(newPart(inst, Math.max(0, ...s.parts.map((p) => p.id)) + 1)); });
+  e.target.value = '';
+});
+
+// ---- Pedal
+number('cc', 0, 119, (s, v) => { s.pedal.cc = v; });
+number('on', 0, 127, (s, v) => { s.pedal.on = v; });
+number('off', 0, 127, (s, v) => { s.pedal.off = v; });
+on('ccPick', 'change', (e) => { if (e.target.value) change((s) => { s.pedal.cc = +e.target.value; }); });
+on('gap', 'change', (e) => change((s) => { s.pedal.gap = +e.target.value; }));
+on('smooth', 'change', (e) => change((s) => { s.pedal.smooth = e.target.checked; }));
+for (const id of ['change', 'out']) on(id, 'change', (e) => change((s) => { s.pedal[id] = e.target.value; }));
+on('flip', 'click', () => change((s) => { [s.pedal.on, s.pedal.off] = [s.pedal.off, s.pedal.on]; }));
+
+// ---- Export
+const fileName = (s) => s.normalize('NFKD').replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'midigen';
+// On claude.ai a page can only save through this, and it doesn't take .mid files
+const hosted = window.claude?.use ? Promise.resolve(window.claude.use('downloads')).catch(() => null) : null;
+
+function say(text, ok) {
+  $('saveMsg').textContent = text;
+  $('saveMsg').classList.toggle('ok', !!ok);
+}
+
+async function save(name, data) {
+  if (!hosted) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: name.endsWith('.zip') ? 'application/zip' : 'audio/midi' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return say(`Saved ${name}`, true);
+  }
+  const zipped = name.endsWith('.zip');
+  const file = zipped ? name : name.replace(/\.mid$/, '.zip');
+  const downloads = await hosted;
+  if (!downloads) return say('This view can’t save files. Open the page on claude.ai in a browser, or use the downloaded version of Midigen.');
+  try {
+    await downloads.save({ filename: file, data: zipped ? data : zip([{ name, data }]) });
+    say(`Saved ${file}. Unzip it to get the MIDI.`, true);
+  } catch (err) {
+    say({ declined: 'Not saved', rate_limited: 'Another save is still open. Finish that one, then try again.' }[err?.code] ?? 'That file couldn’t be saved here');
+  }
+}
+
+function saveMidi(part) {
+  const p = result.parts.find((x) => x.id === part);
+  save(`${fileName(song.title)}${p ? `-${fileName(p.name)}` : ''}.mid`, toMidi(result, { onlyPart: part }));
+}
+const NOTHING = 'Every part is muted, so there’s nothing to export';
+on('saveAll', 'click', () => (result.parts.some((p) => !p.mute) ? saveMidi() : say(NOTHING)));
+on('saveEach', 'click', () => {
+  const base = fileName(song.title);
+  const live = result.parts.filter((p) => !p.mute);
+  if (!live.length) return say(NOTHING);
+  save(`${base}-parts.zip`, zip(live.map((p, i) => ({ name: `${base}-${i + 1}-${fileName(p.name)}.mid`, data: toMidi(result, { onlyPart: p.id }) }))));
+});
+
+// ---- Playing
+function frame() {
+  const at = (player.tick / 480) * px;
+  $('head').style.transform = `translateX(${at}px)`;
+  if (!player.playing) return;
+  const box = $('scroller');
+  if (box.scrollWidth > box.clientWidth + 4 && (at < box.scrollLeft || at > box.scrollLeft + box.clientWidth * 0.85)) box.scrollLeft = at - 30;
+  requestAnimationFrame(frame);
+}
+function toggle() {
+  if (player.playing) player.stop(); else player.play();
+  $('play').textContent = player.playing ? 'Stop' : 'Play';
+  frame();
+}
+const zoomTo = (z) => { zoom = within(z, 1, 6); drawStage(unitOf(song.beat)); if (!player.playing) frame(); };
+on('play', 'click', toggle);
+on('roll', 'click', (e) => {
+  player.seek(Math.floor(within(((e.clientX - $('roll').getBoundingClientRect().left) / px) * 480, 0, result.length - 1)));
+  if (!player.playing) frame();
+});
+on('zoomIn', 'click', () => zoomTo(zoom * 1.5));
+on('zoomOut', 'click', () => zoomTo(zoom / 1.5));
+addEventListener('keydown', (e) => {
+  const el = e.target;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(checkbox|range)$/.test(el.type)) return;
+  if (e.code === 'Space' && el.tagName !== 'BUTTON' && el.type !== 'checkbox') { e.preventDefault(); toggle(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) step(future, past); else step(past, future); }
+});
+
+// ---- Starting up
+function start(kept) {
+  let saved = kept?.song;
+  try { saved ??= JSON.parse(localStorage.getItem(STORE)); } catch { /* start fresh */ }
+  if (saved) {
+    const blank = song;
+    try {
+      song = { ...blank, ...saved, pedal: { ...blank.pedal, ...saved.pedal } };
+      draw();
+    } catch { song = blank; } // a song from an older version that no longer fits
+  }
+  draw();
+  let width = $('scroller').clientWidth;
+  const watch = new ResizeObserver(() => {
+    if ($('scroller').clientWidth === width) return;
+    width = $('scroller').clientWidth;
+    drawStage(unitOf(song.beat));
+  });
+  watch.observe($('scroller'));
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ song }));
+if (hot?.ready) hot.ready(start); else start(hot?.data);

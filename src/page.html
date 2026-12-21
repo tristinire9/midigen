@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Midigen</title>
+<meta name="claude:search" content="A chord-to-MIDI generator and music sketchpad. Write a chord progression, pick a mood, groove, beat, tempo and instruments, and it writes piano, bass, synth and drum parts with sustain pedal on any controller number, plays them in a piano roll, and exports MIDI for a DAW. Black, white and red, like a piano.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <h1>Midigen</h1>
+    <button id="play" class="play" type="button">Play</button>
+    <label class="tempo">Tempo <input id="bpm" type="number" min="30" max="260" step="1" inputmode="numeric"></label>
+    <label class="starter">Start from <select id="starter"></select></label>
+    <span class="grow"></span>
+    <button id="undo" type="button">Undo</button>
+    <button id="redo" type="button">Redo</button>
+    <a class="go" href="#export">Export MIDI</a>
+  </div>
+</header>
+
+<main>
+<section class="feel wrap" aria-label="Feel">
+  <label>Mood <select id="mood"></select></label>
+  <label>Groove <select id="groove"></select></label>
+  <label>Beat <select id="beat"></select></label>
+  <label>Swing <output id="swingOut"></output><input id="swing" type="range" min="50" max="72"></label>
+  <label>Human feel <output id="humanOut"></output><input id="human" type="range" min="0" max="100" step="5"></label>
+  <button id="take" type="button">New take</button>
+</section>
+
+<section class="stage" aria-label="Timeline">
+  <div class="wrap bar">
+    <p id="facts"></p>
+    <span class="zoom"><button id="zoomOut" type="button" aria-label="Zoom out">−</button><button id="zoomIn" type="button" aria-label="Zoom in">+</button></span>
+  </div>
+  <div class="scroll" id="scroller">
+    <div id="lane">
+      <div id="chords"></div>
+      <div id="roll"></div>
+      <div id="head"></div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap write">
+  <div>
+    <h2>Chords</h2>
+    <div class="edit">
+      <label>Chord <input id="cName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label><span id="cLenLabel">Length in beats</span> <input id="cLen" type="number" min="0.5" max="64" step="0.5" inputmode="decimal"></label>
+      <label class="wide">Timing <output id="cNudgeOut"></output><input id="cNudge" type="range" min="-4" max="4" step="1"></label>
+      <div class="row wide">
+        <button id="cLeft" type="button">Move left</button>
+        <button id="cRight" type="button">Move right</button>
+        <button id="cCopy" type="button">Duplicate</button>
+        <button id="cDel" type="button">Delete</button>
+      </div>
+    </div>
+    <p id="cMsg" class="msg" role="status"></p>
+    <div class="row pick">
+      <label>Key <select id="key"></select></label>
+      <label class="check"><input id="sevenths" type="checkbox"> Sevenths</label>
+    </div>
+    <p class="hint">Tap to add after the selected chord</p>
+    <div id="palette" class="row"></div>
+  </div>
+  <div>
+    <h2>Write it out</h2>
+    <label for="text" class="hint">Bars split by |, chords in a bar share it, % repeats, C:3 lasts 3 beats, NC is silence</label>
+    <textarea id="text" rows="4" spellcheck="false" autocapitalize="off"></textarea>
+    <p id="tMsg" class="msg" role="status"></p>
+    <div class="row">
+      <button id="suggest" type="button">Suggest chords for this mood</button>
+      <label class="check"><input id="colour" type="checkbox"> Let the mood enrich plain chords</label>
+    </div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Parts</h2>
+  <div id="parts"></div>
+  <label class="add">Add a part <select id="add"></select></label>
+</section>
+
+<section class="felt">
+  <div class="wrap">
+    <h2>Sustain pedal</h2>
+    <p>Midigen works the pedal for each part with Pedal on, changing it with the chords. Most DAWs and piano plugins listen on CC 64. If yours is mapped to something else, set that number here.</p>
+    <div class="pedal">
+      <label>Input number (CC 0 to 119) <input id="cc" type="number" min="0" max="119" step="1" inputmode="numeric"></label>
+      <label>Common inputs <select id="ccPick"></select></label>
+      <label>Value when down <input id="on" type="number" min="0" max="127" inputmode="numeric"></label>
+      <label>Value when up <input id="off" type="number" min="0" max="127" inputmode="numeric"></label>
+      <label>Pedal changes <select id="change"><option value="chord">With each chord</option><option value="bar">Every bar too</option><option value="half">Every half bar too</option></select></label>
+      <label>Back down after a new chord <select id="gap"><option value="40">40 ms, quick</option><option value="90">90 ms, connected</option><option value="140">140 ms, like the pianists</option><option value="220">220 ms, dry</option></select></label>
+      <label>Send it as <select id="out"><option value="cc">Pedal data on that input</option><option value="notes">Longer notes, no pedal data</option></select></label>
+      <button id="flip" type="button">Swap up and down</button>
+    </div>
+    <label class="check"><input id="smooth" type="checkbox"> Move the pedal gradually, for instruments that read half-pedalling</label>
+    <p id="ccMsg" class="msg" role="status"></p>
+  </div>
+</section>
+
+<section class="wrap" id="export">
+  <h2>Export</h2>
+  <label class="name">Name <input id="title" type="text" maxlength="60" autocomplete="off"></label>
+  <div class="row">
+    <button id="saveAll" class="main" type="button">One file, a track per part</button>
+    <button id="saveEach" type="button">A file for each part (.zip)</button>
+    <label class="check"><input id="programs" type="checkbox"> Suggest sounds to the DAW (program change)</label>
+  </div>
+  <p id="saveMsg" class="msg" role="status"></p>
+  <ol>
+    <li>Set your DAW's tempo to <b id="dawBpm"></b>. Some DAWs take it from the file, others keep their own.</li>
+    <li>Drag the file onto the timeline. The single file has one track per part, and muted parts are left out.</li>
+    <li>Load an instrument on each track: a piano, a bass, a synth. The notes play whatever you choose.</li>
+    <li>Leave quantise off when importing, or the human timing is lost.</li>
+    <li>If the pedal does nothing, check the input number, or send it as longer notes.</li>
+  </ol>
+</section>
+</main>
+<script type="module">
+/*JS*/
+</script>
+</body>
+</html>

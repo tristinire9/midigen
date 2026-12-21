@@ -1,0 +1,1925 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Midigen</title>
+<meta name="claude:search" content="A chord-to-MIDI generator and music sketchpad. Write a chord progression, pick a mood, groove, beat, tempo and instruments, and it writes piano, bass, synth and drum parts with sustain pedal on any controller number, plays them in a piano roll, and exports MIDI for a DAW. Black, white and red, like a piano.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#171416);--ink:light-dark(#151113,#f5f0f0);--soft:light-dark(#675d61,#b3a8ac);--line:light-dark(#d8d1d3,#443b3f);--key:light-dark(#f3eff0,#1f1b1d);--field:light-dark(#fff,#262023);--red:light-dark(#b3102a,#ff6176);--felt:#8f0d22;--c0:light-dark(#b3102a,#ff6176);--c1:light-dark(#1f57b8,#7aa9ff);--c2:light-dark(#b36b00,#f0ae48);--c3:light-dark(#6c42b5,#b797f5);--c4:light-dark(#0a7a80,#4cc7cc);--c5:light-dark(#4a4448,#c9bfc3)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:auto;padding-inline:max(16px,3vw)}
+h1{font-size:32px;font-weight:800;line-height:1.05;margin:0 8px 0 0;letter-spacing:-.02em}
+h2{font-size:24px;font-weight:800;line-height:1.1;margin:0 0 12px}
+p{margin:0 0 12px;max-width:70ch}
+section.wrap{padding-block:28px}
+label{display:block;font-size:14px;font-weight:600}
+button,select,input,textarea,.go{font:inherit;font-size:16px;color:inherit}
+button,.go{min-height:44px;padding:8px 14px;border:1.5px solid var(--ink);border-radius:6px;background:transparent;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+button:hover,.go:hover{background:color-mix(in srgb,currentColor 12%,transparent)}
+button:disabled{opacity:.4;cursor:default}
+select,input[type=text],input[type=number],textarea{display:block;width:100%;min-height:44px;margin-top:4px;padding:8px 10px;border:1.5px solid var(--line);border-radius:6px;background:var(--field)}
+textarea{line-height:1.6;resize:vertical}
+input[type=range]{display:block;width:100%;height:44px;margin:4px 0 0;accent-color:var(--red)}
+input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--red);flex:none}
+:focus-visible{outline:3px solid var(--c1);outline-offset:2px}
+output{float:right;font-weight:400;color:var(--soft)}
+.check{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:15px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.hint{color:var(--soft);font-size:14px;font-weight:400;margin:0 0 6px}
+.msg{min-height:24px;margin:6px 0;font-size:15px;color:var(--red);font-weight:600}
+.msg.ok{color:var(--ink)}
+.grow{flex:1}
+header{background:#120e10;color:#fff;position:sticky;top:0;z-index:5}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding-block:12px}
+header button,header .go{border-color:#fff}
+header .play{background:#fff;color:#120e10;min-width:84px}
+header .play:hover{background:#e6dfe1}
+header .go{background:#c51733;border-color:#c51733}
+header .go:hover{background:#a81029}
+header label{display:flex;align-items:center;gap:8px}
+header input,header select{margin:0!important;background:#2a2326!important;border-color:#5a4f53!important;color:#fff}
+.tempo input{width:84px}
+.feel{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px 16px;align-items:end;padding-block:18px!important}
+.stage{background:var(--key);border-block:1.5px solid var(--line);padding-block:8px 0}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:8px}
+.bar p{margin:0;font-size:15px}
+.zoom{display:flex;gap:6px}.zoom button{width:44px;padding:0;font-size:20px}
+.scroll{overflow-x:auto}
+#lane{position:relative;margin-inline:max(16px,3vw)}
+#chords{position:relative;height:60px}
+.ch{position:absolute;top:0;bottom:0;padding:0 1px}
+.ch>button{width:100%;height:56px;padding:4px 8px;justify-content:flex-start;align-items:flex-start;flex-direction:column;gap:0;background:var(--ink);color:var(--bg);border-color:var(--ink);overflow:hidden;white-space:nowrap;font-size:17px;font-weight:800;line-height:1.3}
+.ch small{font-size:13px;font-weight:400;opacity:.8}
+.ch.on>button{background:#c51733;border-color:#c51733;color:#fff}
+.ch.bad>button{background:transparent;color:var(--red);border:2px dashed var(--red)}
+.ch i{position:absolute;right:-3px;top:0;width:14px;height:56px;cursor:ew-resize;touch-action:none;z-index:1}
+.ch i::after{content:"";position:absolute;left:4px;top:16px;height:24px;width:3px;border-radius:2px;background:color-mix(in srgb,var(--bg) 60%,transparent)}
+#roll svg{display:block;cursor:pointer}
+#roll text{font-size:13px;fill:var(--soft)}
+#head{position:absolute;top:60px;bottom:0;left:0;width:2px;background:var(--ink);pointer-events:none}
+.write{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:28px 48px}
+.edit{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.wide{grid-column:1/-1}
+#cName{font-size:22px;font-weight:800}
+.pick{gap:16px;margin-bottom:10px}
+.pick label:first-child{width:200px}
+#palette button{min-width:64px;background:var(--field);border-color:var(--line)}
+.part{display:grid;grid-template-columns:1.1fr 1.6fr 1fr .8fr 1.1fr auto;gap:10px 12px;align-items:end;padding:14px 0;border-top:1.5px solid var(--line)}
+.part b{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px}
+.part .row{flex-wrap:nowrap}
+.part.off{opacity:.6}
+.add{width:220px}
+#parts{border-bottom:1.5px solid var(--line);margin-bottom:14px}
+.felt{background:var(--felt);color:#fff;padding-block:32px 18px}
+.felt select,.felt input:not([type=checkbox]){background:#fff;color:#151113;border-color:#fff;color-scheme:light}
+.felt button{border-color:#fff}
+.felt .msg{color:#fff}
+.pedal{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 16px;align-items:end;margin-bottom:8px}
+#cc{font-size:22px;font-weight:800;padding-block:4px}
+.name{max-width:360px;margin-bottom:12px}
+.main{background:#c51733;border-color:#c51733;color:#fff}
+.main:hover{background:#a81029}
+ol{padding-left:22px;max-width:70ch}
+li{margin-bottom:6px}
+#export{scroll-margin-top:80px}
+@media(max-width:1100px){.part{grid-template-columns:1fr 1fr 1fr}}
+@media(max-width:700px){header{position:static}.grow{display:none}.starter{width:100%}.starter select{flex:1}}
+@media(max-width:560px){.part{grid-template-columns:1fr 1fr}.part .row{grid-column:1/-1;flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <h1>Midigen</h1>
+    <button id="play" class="play" type="button">Play</button>
+    <label class="tempo">Tempo <input id="bpm" type="number" min="30" max="260" step="1" inputmode="numeric"></label>
+    <label class="starter">Start from <select id="starter"></select></label>
+    <span class="grow"></span>
+    <button id="undo" type="button">Undo</button>
+    <button id="redo" type="button">Redo</button>
+    <a class="go" href="#export">Export MIDI</a>
+  </div>
+</header>
+
+<main>
+<section class="feel wrap" aria-label="Feel">
+  <label>Mood <select id="mood"></select></label>
+  <label>Groove <select id="groove"></select></label>
+  <label>Beat <select id="beat"></select></label>
+  <label>Swing <output id="swingOut"></output><input id="swing" type="range" min="50" max="72"></label>
+  <label>Human feel <output id="humanOut"></output><input id="human" type="range" min="0" max="100" step="5"></label>
+  <button id="take" type="button">New take</button>
+</section>
+
+<section class="stage" aria-label="Timeline">
+  <div class="wrap bar">
+    <p id="facts"></p>
+    <span class="zoom"><button id="zoomOut" type="button" aria-label="Zoom out">−</button><button id="zoomIn" type="button" aria-label="Zoom in">+</button></span>
+  </div>
+  <div class="scroll" id="scroller">
+    <div id="lane">
+      <div id="chords"></div>
+      <div id="roll"></div>
+      <div id="head"></div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap write">
+  <div>
+    <h2>Chords</h2>
+    <div class="edit">
+      <label>Chord <input id="cName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label><span id="cLenLabel">Length in beats</span> <input id="cLen" type="number" min="0.5" max="64" step="0.5" inputmode="decimal"></label>
+      <label class="wide">Timing <output id="cNudgeOut"></output><input id="cNudge" type="range" min="-4" max="4" step="1"></label>
+      <div class="row wide">
+        <button id="cLeft" type="button">Move left</button>
+        <button id="cRight" type="button">Move right</button>
+        <button id="cCopy" type="button">Duplicate</button>
+        <button id="cDel" type="button">Delete</button>
+      </div>
+    </div>
+    <p id="cMsg" class="msg" role="status"></p>
+    <div class="row pick">
+      <label>Key <select id="key"></select></label>
+      <label class="check"><input id="sevenths" type="checkbox"> Sevenths</label>
+    </div>
+    <p class="hint">Tap to add after the selected chord</p>
+    <div id="palette" class="row"></div>
+  </div>
+  <div>
+    <h2>Write it out</h2>
+    <label for="text" class="hint">Bars split by |, chords in a bar share it, % repeats, C:3 lasts 3 beats, NC is silence</label>
+    <textarea id="text" rows="4" spellcheck="false" autocapitalize="off"></textarea>
+    <p id="tMsg" class="msg" role="status"></p>
+    <div class="row">
+      <button id="suggest" type="button">Suggest chords for this mood</button>
+      <label class="check"><input id="colour" type="checkbox"> Let the mood enrich plain chords</label>
+    </div>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Parts</h2>
+  <div id="parts"></div>
+  <label class="add">Add a part <select id="add"></select></label>
+</section>
+
+<section class="felt">
+  <div class="wrap">
+    <h2>Sustain pedal</h2>
+    <p>Midigen works the pedal for each part with Pedal on, changing it with the chords. Most DAWs and piano plugins listen on CC 64. If yours is mapped to something else, set that number here.</p>
+    <div class="pedal">
+      <label>Input number (CC 0 to 119) <input id="cc" type="number" min="0" max="119" step="1" inputmode="numeric"></label>
+      <label>Common inputs <select id="ccPick"></select></label>
+      <label>Value when down <input id="on" type="number" min="0" max="127" inputmode="numeric"></label>
+      <label>Value when up <input id="off" type="number" min="0" max="127" inputmode="numeric"></label>
+      <label>Pedal changes <select id="change"><option value="chord">With each chord</option><option value="bar">Every bar too</option><option value="half">Every half bar too</option></select></label>
+      <label>Back down after a new chord <select id="gap"><option value="40">40 ms, quick</option><option value="90">90 ms, connected</option><option value="140">140 ms, like the pianists</option><option value="220">220 ms, dry</option></select></label>
+      <label>Send it as <select id="out"><option value="cc">Pedal data on that input</option><option value="notes">Longer notes, no pedal data</option></select></label>
+      <button id="flip" type="button">Swap up and down</button>
+    </div>
+    <label class="check"><input id="smooth" type="checkbox"> Move the pedal gradually, for instruments that read half-pedalling</label>
+    <p id="ccMsg" class="msg" role="status"></p>
+  </div>
+</section>
+
+<section class="wrap" id="export">
+  <h2>Export</h2>
+  <label class="name">Name <input id="title" type="text" maxlength="60" autocomplete="off"></label>
+  <div class="row">
+    <button id="saveAll" class="main" type="button">One file, a track per part</button>
+    <button id="saveEach" type="button">A file for each part (.zip)</button>
+    <label class="check"><input id="programs" type="checkbox"> Suggest sounds to the DAW (program change)</label>
+  </div>
+  <p id="saveMsg" class="msg" role="status"></p>
+  <ol>
+    <li>Set your DAW's tempo to <b id="dawBpm"></b>. Some DAWs take it from the file, others keep their own.</li>
+    <li>Drag the file onto the timeline. The single file has one track per part, and muted parts are left out.</li>
+    <li>Load an instrument on each track: a piano, a bass, a synth. The notes play whatever you choose.</li>
+    <li>Leave quantise off when importing, or the human timing is lost.</li>
+    <li>If the pedal does nothing, check the input number, or send it as longer notes.</li>
+  </ol>
+</section>
+</main>
+<script type="module">
+const theoryModule = (() => {
+// Chord symbols, keys and voicings. No dependencies on the rest of the app.
+
+const LETTER = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+const mod12 = (n) => ((n % 12) + 12) % 12;
+const noteName = (pc, flats) => (flats ? FLAT : SHARP)[mod12(pc)];
+
+const pcOf = (s) => mod12([...s.slice(1)].reduce((n, c) => n + (c === '#' ? 1 : -1), LETTER[s[0]]));
+
+/**
+ * Reads a chord symbol such as "Cmaj7", "F#m7b5", "Bb13", "G7sus4" or "D/F#".
+ * Returns { root, bass, iv } with iv as semitones above the root, { rest: true }
+ * for "NC", or null when the symbol can't be read.
+ */
+function parseChord(symbol) {
+  let s = String(symbol).trim().replace(/♯/g, '#').replace(/♭/g, 'b');
+  if (/^(n\.?c\.?|rest)$/i.test(s)) return { rest: true, iv: [] };
+  s = s.replace(/^[a-g]/, (c) => c.toUpperCase());
+  const head = /^([A-G](?:##?|bb?)?)(.*)$/.exec(s);
+  if (!head) return null;
+  const root = pcOf(head[1]);
+  let rest = head[2].replace(/[(),\s]/g, '');
+  let bass = root;
+  const slash = /\/([A-Ga-g][#b]?)$/.exec(rest);
+  if (slash) {
+    bass = pcOf(slash[1][0].toUpperCase() + slash[1].slice(1));
+    rest = rest.slice(0, slash.index);
+  }
+  const take = (re) => {
+    const m = re.exec(rest);
+    if (m) rest = rest.slice(m[0].length);
+    return m;
+  };
+
+  let third = 4;
+  let fifth = 7;
+  let seventh = null;
+  let major7 = false;
+  let dim = false;
+  const ext = new Map(); // degree -> semitones
+
+  const takeMajor = () => take(/^(maj|Maj|MAJ|ma(?!d)|MA|M(?!i)|Δ|\^)/);
+  if (takeMajor()) major7 = true;
+  else if (take(/^(min|Min|MIN|mi|m|-)/)) third = 3;
+  else if (take(/^(dim|°|o)/)) { third = 3; fifth = 6; dim = true; }
+  else if (take(/^(ø|hdim)7?/)) { third = 3; fifth = 6; seventh = 10; }
+  else if (take(/^(aug|\+)/)) fifth = 8;
+  if (third === 3 && takeMajor()) major7 = true;
+
+  const num = take(/^(6\/9|69|13|11|9|7|6|5|4|2)/)?.[1];
+  const sev = major7 ? 11 : dim ? 9 : 10;
+  if (num === '5') third = null;
+  else if (num === '6') ext.set(6, 9);
+  else if (num === '69' || num === '6/9') { ext.set(6, 9); ext.set(9, 14); }
+  else if (num === '2') ext.set(9, 14);
+  else if (num === '4') third = 5;
+  else if (num) {
+    seventh = sev;
+    if (+num >= 9) ext.set(9, 14);
+    // A plain 11 over a major third clashes, so an 11 chord drops the third
+    if (num === '11') { ext.set(11, 17); if (third === 4) third = null; }
+    if (num === '13') ext.set(13, 21);
+  }
+
+  const DEGREE = { 2: 14, 4: 17, 5: 7, 6: 9, 9: 14, 11: 17, 13: 21 };
+  while (rest) {
+    let m;
+    if ((m = take(/^sus([24])?/))) third = m[1] === '2' ? 2 : 5;
+    else if ((m = take(/^add([#b]?)(2|4|6|9|11|13)/))) ext.set(+m[2], DEGREE[m[2]] + (m[1] === '#' ? 1 : m[1] ? -1 : 0));
+    else if ((m = take(/^(?:no|omit)([35])/))) { if (m[1] === '3') third = null; else fifth = null; }
+    else if (take(/^alt/)) { seventh ??= 10; fifth = null; ext.set(9, 15); ext.set(13, 20); }
+    else if (take(/^(maj7|M7)/)) seventh = 11;
+    else if ((m = take(/^([#b+-])(5|9|11|13)/))) {
+      const v = DEGREE[m[2]] + (m[1] === '#' || m[1] === '+' ? 1 : -1);
+      if (m[2] === '5') fifth = v;
+      else if (m[2] === '9' && ext.has(9) && ext.get(9) !== 14) ext.set('9x', v);
+      else ext.set(+m[2], v);
+    } else if (take(/^\+$/)) fifth = 8;
+    else return null;
+  }
+  const iv = [0, third, fifth, seventh, ...ext.values()].filter((v) => v !== null);
+  return { root, bass, iv: [...new Set(iv)].sort((a, b) => a - b) };
+}
+
+/**
+ * Reads a written progression. Bars are split by "|" or a new line, chords in a
+ * bar share it equally, "%" repeats the last chord and "Am:3" lasts 3 beats.
+ * barLen is in quarter notes; unit is the length of one beat in quarter notes.
+ */
+function parseProgression(text, barLen, unit = 1) {
+  const chords = [];
+  const bad = [];
+  const tokens = (bar) => bar.trim().split(/\s+/).filter(Boolean);
+  let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
+  if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
+  for (const bar of bars) {
+    for (const token of bar) {
+      const [, sym, beats] = /^(.*?)(?::(\d+(?:\.\d+)?))?$/.exec(token);
+      const n = sym === '%' ? chords.at(-1)?.n : sym;
+      if (!n || !parseChord(n)) { bad.push(token); continue; }
+      const len = beats ? +beats * unit : barLen / bar.length;
+      chords.push({ n, len: Math.min(64, Math.max(0.25, len)), nudge: 0 });
+    }
+  }
+  return { chords, bad };
+}
+
+function progressionText(chords, barLen, unit = 1) {
+  const bars = [];
+  for (let i = 0; i < chords.length;) {
+    // Chords that share a bar equally are written together, without lengths
+    let n = 1;
+    const len = chords[i].len;
+    const share = Math.round(barLen / len);
+    if (Math.abs(share * len - barLen) < 1e-6) {
+      if (chords.slice(i, i + share).filter((c) => Math.abs(c.len - len) < 1e-6).length === share) n = share;
+      else n = 0;
+    } else n = 0;
+    if (n) bars.push(chords.slice(i, i + n).map((c) => c.n).join(' '));
+    else bars.push(`${chords[i].n}:${+(len / unit).toFixed(3)}`);
+    i += n || 1;
+  }
+  return bars.join(' | ');
+}
+
+const SCALE = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10] };
+const scaleOf = (key) => SCALE[key.mode].map((s) => mod12(s + key.tonic));
+const usesFlats = (key) => [5, 10, 3, 8, 1].includes(mod12(key.tonic + (key.mode === 'minor' ? 3 : 0)));
+const keyName = (key) => `${noteName(key.tonic, usesFlats(key))} ${key.mode}`;
+
+/** The key that best fits a list of { chord, len }. */
+function detectKey(items) {
+  let best = { tonic: 0, mode: 'major' };
+  let top = -Infinity;
+  const real = items.filter((x) => x.chord && !x.chord.rest);
+  for (const mode of ['major', 'minor']) {
+    for (let tonic = 0; tonic < 12; tonic++) {
+      const scale = new Set(scaleOf({ tonic, mode }));
+      let score = 0;
+      real.forEach(({ chord, len }, i) => {
+        for (const v of chord.iv) score += (scale.has(mod12(chord.root + v)) ? 1 : -1.5) * len;
+        const home = chord.root === tonic && chord.iv.includes(mode === 'major' ? 4 : 3);
+        if (home) score += (i === 0 ? 3 : 0) + (i === real.length - 1 ? 2 : 0) + len * 0.5;
+      });
+      if (score > top + 1e-9) { top = score; best = { tonic, mode }; }
+    }
+  }
+  return best;
+}
+
+/** The seven chords built on the notes of a key, as symbols. */
+function diatonic(key, sevenths) {
+  const flats = usesFlats(key);
+  const scale = SCALE[key.mode];
+  const at = (i) => scale[i % 7] + 12 * Math.floor(i / 7);
+  return scale.map((s, i) => {
+    const t = at(i + 2) - s;
+    const f = at(i + 4) - s;
+    const v = at(i + 6) - s;
+    const q = f === 6 ? (sevenths ? 'm7b5' : 'dim') : (t === 3 ? 'm' : '') + (sevenths ? (v === 11 ? 'maj7' : '7') : '');
+    return noteName(key.tonic + s, flats) + q;
+  });
+}
+
+// Which chord tones to keep when there are more than the hand can hold
+const KEEP = [3, 4, 10, 11, 14, 13, 15, 2, 5, 9, 21, 20, 18, 17, 6, 8, 0, 7, 12];
+
+/**
+ * Picks the inversion that moves least from the last one, so chords connect.
+ * opts: { size, center, lo, hi, open, rootless }
+ */
+function voice(chord, prev, { size, center, lo, hi, open, rootless }) {
+  let iv = [...chord.iv];
+  if (rootless && iv.length > 3) iv = iv.filter((v) => v !== 0);
+  if (iv.length > size) {
+    iv = iv.sort((a, b) => KEEP.indexOf(a) - KEEP.indexOf(b)).slice(0, size);
+  }
+  const pcs = [...new Set(iv.map((v) => mod12(chord.root + v)))];
+  let best = null;
+  let top = Infinity;
+  for (let start = lo; start <= hi; start++) {
+    if (!pcs.includes(mod12(start))) continue;
+    let notes = [start];
+    while (notes.length < Math.max(pcs.length, Math.min(size, 3))) {
+      let n = notes.at(-1) + 1;
+      while (!pcs.includes(mod12(n))) n++;
+      notes.push(n);
+    }
+    if (open && notes.length > 2) {
+      notes[notes.length - 2] -= 12; // drop 2
+      notes.sort((a, b) => a - b);
+    }
+    if (notes[0] < lo || notes.at(-1) > hi) continue;
+    const mid = notes.reduce((a, b) => a + b, 0) / notes.length;
+    let cost = Math.abs(mid - center) * (prev ? 0.5 : 2);
+    if (prev) for (const n of notes) cost += Math.min(...prev.map((p) => Math.abs(p - n)));
+    for (let i = 1; i < notes.length; i++) if (notes[i] - notes[i - 1] === 1) cost += i === notes.length - 1 ? 4 : 1.5;
+    if (cost < top) { top = cost; best = notes; }
+  }
+  return best ?? pcs.map((p) => p + 60).sort((a, b) => a - b);
+}
+
+/** The pitch of this class nearest to a target, kept inside lo..hi. */
+function near(pc, target, lo = 0, hi = 127) {
+  let n = target + mod12(pc - target);
+  if (n - target > 6) n -= 12;
+  while (n < lo) n += 12;
+  while (n > hi) n -= 12;
+  return n;
+}
+
+return { mod12, noteName, parseChord, parseProgression, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
+})();
+const presetsModule = (() => {
+// What each instrument, mood, groove and beat means to the engine.
+// Times inside patterns are sixteenths: "X" accent, "x" hit, "-" hold, "." rest.
+
+// gm: General MIDI program, 0-based. size: most notes in a chord. vel: usual velocity.
+const INSTRUMENTS = {
+  piano: { name: 'Piano', gm: 0, sound: 'keys', center: 64, lo: 48, hi: 84, size: 4, vel: 74, left: 43, pedal: true, style: 'ballad' },
+  epiano: { name: 'Electric piano', gm: 4, sound: 'ep', center: 62, lo: 48, hi: 82, size: 4, vel: 70, left: 43, pedal: true, style: 'comp' },
+  organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, style: 'hold' },
+  guitar: { name: 'Guitar', gm: 25, sound: 'pluck', center: 57, lo: 40, hi: 79, size: 5, vel: 76, pedal: false, style: 'strum' },
+  strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, style: 'hold' },
+  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, style: 'hold' },
+  pluck: { name: 'Synth pluck', gm: 84, sound: 'synth', center: 69, lo: 52, hi: 91, size: 4, vel: 74, pedal: false, style: 'arpUp' },
+  lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, style: 'melody' },
+  bass: { name: 'Bass', gm: 33, sound: 'bass', center: 38, lo: 28, hi: 52, size: 1, vel: 86, pedal: false, bass: true, style: 'follow' },
+  synthbass: { name: 'Synth bass', gm: 38, sound: 'sbass', center: 36, lo: 28, hi: 50, size: 1, vel: 90, pedal: false, bass: true, style: 'octaves' },
+  drums: { name: 'Drums', gm: 0, sound: 'drums', center: 0, lo: 0, hi: 127, size: 1, vel: 88, pedal: false, drums: true, style: 'kit' },
+};
+
+const STYLES = {
+  hold: 'Sustained chords',
+  pulse: 'Block chords on the beat',
+  comp: 'Rhythmic comping',
+  ballad: 'Ballad, left and right hand',
+  stride: 'Stride, bass then chord',
+  strum: 'Strummed',
+  arpUp: 'Arpeggio up',
+  arpUpDown: 'Arpeggio up and down',
+  arpRandom: 'Arpeggio, shuffled',
+  alberti: 'Alberti, low high mid high',
+  melody: 'Melody line',
+  follow: 'Follow the beat',
+  roots: 'Long root notes',
+  rootFifth: 'Root and fifth',
+  octaves: 'Octave bounce',
+  walking: 'Walking line',
+  kit: 'Follow the beat',
+};
+const CHORDAL = ['hold', 'pulse', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'melody'];
+const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking'];
+const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? ['kit'] : INSTRUMENTS[inst].bass ? BASS : CHORDAL);
+
+// vel: louder or softer. range: how far accents swing. shift: register in semitones.
+// legato: note length. skip: chance of leaving out a weak note. roll: ms between
+// the notes of a chord. colour: notes added to plain triads. open: spread voicings.
+// prog: progressions, as semitones above the key note plus chord quality.
+const MOODS = {
+  happy: { name: 'Happy', vel: 6, range: 1, shift: 3, legato: 0.85, skip: 0.05, roll: 0, colour: [9], open: false, mode: 'major',
+    prog: ['0 7 9m 5', '0 5 7 5', '0 9m 5 7', '0 4m 5 7'] },
+  sad: { name: 'Sad', vel: -12, range: 0.8, shift: -3, legato: 1, skip: 0.2, roll: 14, colour: [7], open: true, mode: 'minor',
+    prog: ['0m 8 3 10', '0m 5m 8 7', '0m 10 8 7', '0m 7m 8 5m'] },
+  dreamy: { name: 'Dreamy', vel: -10, range: 0.6, shift: 5, legato: 1, skip: 0.15, roll: 24, colour: [7, 9], open: true, mode: 'major',
+    prog: ['0maj7 4m7 5maj7 5m6', '5maj7 0maj7 2m9 9m7', '0maj9 10maj7 5maj7 0maj9'] },
+  romantic: { name: 'Romantic', vel: -4, range: 1.2, shift: 0, legato: 1, skip: 0.08, roll: 18, colour: [7], open: true, mode: 'major',
+    prog: ['0maj7 9m7 2m7 7', '0 4 9m 5', '0maj7 0maj7 5maj7 5m6'] },
+  chill: { name: 'Chill', vel: -8, range: 0.7, shift: 0, legato: 0.95, skip: 0.18, roll: 12, colour: [7, 9], open: false, mode: 'minor',
+    prog: ['0m9 5m9 10 3maj7', '8maj7 7m7 0m9 0m9', '0m7 8maj7 3maj7 10'] },
+  dark: { name: 'Dark', vel: 0, range: 1.1, shift: -7, legato: 0.95, skip: 0.1, roll: 0, colour: [], open: false, mode: 'minor',
+    prog: ['0m 1 0m 7', '0m 8 5m 7', '0m 0m 8 1'] },
+  epic: { name: 'Epic', vel: 14, range: 1.2, shift: -2, legato: 1, skip: 0, roll: 0, colour: [], open: true, mode: 'minor',
+    prog: ['0m 8 3 10', '8 10 0m 0m', '0m 3 10 5'] },
+  tense: { name: 'Tense', vel: 4, range: 1.4, shift: -4, legato: 0.55, skip: 0.05, roll: 0, colour: [7], open: false, mode: 'minor',
+    prog: ['0m 1maj7 0m 7b9', '0m 6dim 5m 7', '0m 2m7b5 7 0m'] },
+  energetic: { name: 'Energetic', vel: 14, range: 1.1, shift: 2, legato: 0.65, skip: 0, roll: 0, colour: [], open: false, mode: 'major',
+    prog: ['9m 5 0 7', '0 10 5 0', '0 7 5 5'] },
+};
+
+// swing8 / swing16: where the off-beat falls, 0.5 is straight, 0.667 is triplets.
+// late: ms behind the beat. off: extra ms on off-beats. ghost: how soft weak notes are.
+const GROOVES = {
+  straight: { name: 'Straight', swing8: 0.5, swing16: 0.5, late: 0, off: 0, ghost: 0.86 },
+  lightSwing: { name: 'Light swing', swing8: 0.57, swing16: 0.5, late: 4, off: 0, ghost: 0.82 },
+  swing: { name: 'Swing', swing8: 0.645, swing16: 0.5, late: 6, off: 0, ghost: 0.8 },
+  shuffle: { name: 'Shuffle', swing8: 0.667, swing16: 0.5, late: 0, off: 0, ghost: 0.7 },
+  swing16: { name: 'Sixteenth swing', swing8: 0.5, swing16: 0.6, late: 4, off: 0, ghost: 0.76 },
+  laidBack: { name: 'Laid back', swing8: 0.52, swing16: 0.54, late: 20, off: 6, ghost: 0.82 },
+  drunk: { name: 'Loose lo-fi', swing8: 0.54, swing16: 0.58, late: 14, off: 14, ghost: 0.74 },
+  pushed: { name: 'Pushed', swing8: 0.5, swing16: 0.5, late: -10, off: -4, ghost: 0.9 },
+};
+
+const BEATS = {
+  ballad: { name: 'Ballad', meter: [4, 4], comp: 'X-------x---x---', bass: 'X---------x-x---',
+    kit: { kick: 'X.........x.....', rim: '....X.......X...', hat: 'x.x.x.x.x.x.x.x.' } },
+  pop: { name: 'Pop', meter: [4, 4], comp: 'X--x--x---x-x---', bass: 'X-----x-X---x-x-',
+    kit: { kick: 'X.....x.X.......', snare: '....X.......X...', hat: 'X.x.X.x.X.x.X.x.' } },
+  rock: { name: 'Rock', meter: [4, 4], comp: 'X-x-x-x-X-x-x-x-', bass: 'X-x-x-x-X-x-x-x-',
+    kit: { kick: 'X.......X.x.....', snare: '....X.......X...', hat: 'X.x.X.x.X.x.X.x.' } },
+  house: { name: 'Four on the floor', meter: [4, 4], comp: '..x-..x-..x-..x-', bass: '..x-..x-..x-..xx',
+    kit: { kick: 'X...X...X...X...', clap: '....X.......X...', openhat: '..X...X...X...X.', hat: 'x.x.x.x.x.x.x.x.' } },
+  hiphop: { name: 'Hip-hop', meter: [4, 4], comp: 'X-----x---------X---------x-x---', bass: 'X--x------x-----X--x--x---x-----',
+    kit: { kick: 'X..x......x.....X......x..x.....', snare: '....X.......X...', hat: 'X.x.X.x.X.x.X.xx' } },
+  funk: { name: 'Funk', meter: [4, 4], comp: 'X..x..x...x..x..', bass: 'X..x..x.X..x.xx.',
+    kit: { kick: 'X..x..x...x..x..', snare: '....X..x.x..X..x', hat: 'XxxxXxxxXxxxXxxx' } },
+  bossa: { name: 'Bossa nova', meter: [4, 4], comp: 'X--x--x---x--x----x---x--x--x---', bass: 'X-----x-X-----x-',
+    kit: { kick: 'X.....x.X.....x.', rim: 'X..x..x...x..x....x...x..x..x...', hat: 'x.x.x.x.x.x.x.x.' } },
+  reggae: { name: 'Reggae', meter: [4, 4], comp: '....X-......X-..', bass: '..x-X-..x---x-..',
+    kit: { kick: '........X.......', rim: '........X.......', hat: 'x.x.X.x.x.x.X.x.' } },
+  jazz: { name: 'Jazz ride', meter: [4, 4], comp: 'X-----x---------..x---------x---', bass: 'X---x---X---x---',
+    kit: { ride: 'X...X.x.X...X.x.', pedalhat: '....x.......x...', kick: 'x...............' } },
+  waltz: { name: 'Waltz', meter: [3, 4], comp: 'X---x---x---', bass: 'X-----------',
+    kit: { kick: 'X...........', rim: '....x...x...', hat: 'x...x...x...' } },
+  sixeight: { name: 'Rolling six', meter: [6, 8], comp: 'X---x-X---x-', bass: 'X-----X---x-',
+    kit: { kick: 'X.........x.', snare: '......X.....', hat: 'X.x.x.X.x.x.' } },
+};
+
+const DRUM_NOTES = { kick: 36, rim: 37, snare: 38, clap: 39, hat: 42, pedalhat: 44, openhat: 46, ride: 51, crash: 49 };
+
+const PEDAL_INPUTS = [
+  { cc: 64, name: 'Sustain, the usual one' },
+  { cc: 66, name: 'Sostenuto' },
+  { cc: 67, name: 'Soft pedal' },
+  { cc: 69, name: 'Hold 2' },
+  { cc: 1, name: 'Mod wheel' },
+  { cc: 4, name: 'Foot controller' },
+  { cc: 11, name: 'Expression' },
+];
+
+const part = (inst, style, density = 1, level = 100, extra = {}) => ({ inst, style, density, level, ...extra });
+const STARTERS = {
+  lateNight: { name: 'Late-night piano', bpm: 72, mood: 'romantic', groove: 'laidBack', beat: 'ballad', text: 'Dm9 | G13 | Cmaj9 | Am7 | Dm9 | G7b9 | Cmaj7 | C6',
+    parts: [part('piano', 'ballad'), part('bass', 'roots'), part('pad', 'hold', 1, 75)] },
+  lofi: { name: 'Lo-fi loop', bpm: 80, mood: 'chill', groove: 'drunk', beat: 'hiphop', text: 'Fmaj9 | Em7 | Dm9 | Cmaj7',
+    parts: [part('epiano', 'comp'), part('bass', 'follow'), part('drums', 'kit', 1, 90)] },
+  house: { name: 'House stabs', bpm: 124, mood: 'energetic', groove: 'straight', beat: 'house', text: 'Am7 | Fmaj7 | Cmaj7 | G',
+    parts: [part('piano', 'comp', 2), part('synthbass', 'follow'), part('pluck', 'arpUp', 2, 80), part('drums', 'kit')] },
+  cinema: { name: 'Film score', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
+    parts: [part('strings', 'hold'), part('piano', 'arpUpDown', 2, 85), part('synthbass', 'roots', 1, 90)] },
+  bossa: { name: 'Bossa trio', bpm: 132, mood: 'chill', groove: 'straight', beat: 'bossa', text: 'Dm7 | G7 | Cmaj7 | A7b13 | Dm7 | G7 | Cmaj7 | Cmaj7',
+    parts: [part('guitar', 'comp'), part('bass', 'rootFifth'), part('drums', 'kit', 1, 70)] },
+  waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',
+    parts: [part('piano', 'stride'), part('lead', 'melody', 0, 80)] },
+};
+
+return { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, DRUM_NOTES, PEDAL_INPUTS, STARTERS };
+})();
+const feelModule = (() => {
+// How people actually play, measured from recordings by scripts/study.
+//
+// PIANO: 1,276 performances in MAESTRO v3 (concert pianists on Disklaviers).
+// DRUMS: the 4/4 beats in the Groove MIDI Dataset v1 (drummers playing to a click).
+// These are averages and spreads taken from the recordings; no recorded notes are
+// copied. docs/feel.md lists what was measured and how.
+
+const PIANO = {
+  noteMs: 9, // how far single notes in an even run stray from it
+  noteLag: 0.2, // and how much one note's error carries to the next
+  touch: 6.6, // spread of loudness within a run
+  touchLag: 0.28,
+  perSemitone: 0.33, // higher notes in a line are played louder
+  chordMs: 10.7, // per finger; gives the measured 22 ms from first to last note of a chord
+  topEarly: 7, // the top note leads the middle of the chord
+  topLoud: 10,
+  bassLoud: -3,
+  hold: 0.9, // key held, as a share of the time to the next note
+  holdSpread: 0.25,
+  pedalLift: 21, // ms after the new chord's bass
+  pedalSpread: 30,
+  swellLag: 0.67, // two-second stretches of loud and soft
+};
+
+// The band leaning ahead of the click and behind it together, then each player's own share
+const BAND = { driftMs: 10, driftLag: 0.6, drumMs: 9, drumLag: 0.2 };
+
+// Median loudness and ms from the click for each sixteenth of the bar. Drummers' own
+// overall lead or lag is taken out. Cells with too few hits are filled from their neighbours.
+const DRUMS = {
+  pop: {
+    kick: [[72, 50, 60, 52, 66, 50, 56, 50, 70, 50, 58, 52, 66, 52, 56, 58], [0, 6, 1, 8, 0, 12, 4, 12, -1, 4, -4, 8, 0, 14, -3, 14]],
+    snare: [[36, 27, 60, 40, 118, 43, 60, 34, 80, 30, 60, 43, 122, 50, 70, 34], [4, 14, -2, 11, 1, 14, 1, 15, -3, 9, -5, 7, 1, 7, 3, 16]],
+    hat: [[113, 40, 49, 47, 120, 45, 43, 45, 113, 45, 44, 45, 122, 50, 47, 52], [3, 4, -4, 2, 8, 5, 1, 2, 6, 5, 0, 6, 5, 9, 0, 2]],
+  },
+  rock: {
+    kick: [[84, 40, 67, 52, 76, 45, 62, 55, 80, 46, 66, 58, 76, 53, 62, 56], [-1, -3, -1, -4, 2, 9, 0, 2, 0, 11, 1, -8, 1, 13, -1, 3]],
+    snare: [[45, 38, 54, 46, 125, 45, 70, 38, 90, 46, 66, 60, 125, 50, 84, 43], [-2, 10, 1, 2, 3, 1, 4, 9, 1, 10, 2, 1, 3, 4, 1, 5]],
+    hat: [[92, 43, 69, 55, 108, 49, 69, 55, 90, 52, 74, 55, 109, 49, 68, 54], [2, 11, 1, -5, 4, 10, 5, -6, 3, 14, 2, -3, 4, 12, 5, -5]],
+  },
+  funk: {
+    kick: [[74, 40, 60, 54, 60, 56, 52, 52, 68, 48, 60, 54, 60, 54, 54, 48], [0, -9, -4, 18, 2, 18, 0, 20, -1, 8, -4, 20, -4, 9, -6, 12]],
+    snare: [[32, 36, 40, 60, 121, 47, 52, 43, 38, 42, 45, 50, 123, 48, 70, 38], [-12, 22, -7, 23, 5, 26, -4, 20, -10, 17, -9, 15, 2, 17, -2, 21]],
+    hat: [[84, 34, 55, 35, 100, 34, 55, 41, 80, 37, 62, 35, 92, 36, 58, 40], [6, 7, 1, 4, 7, 12, 6, 14, 3, 5, 0, 4, 6, 6, 5, 7]],
+  },
+  hiphop: {
+    kick: [[82, 50, 70, 60, 64, 54, 66, 48, 76, 50, 70, 58, 68, 56, 66, 46], [-3, 16, -2, 3, -6, 5, 2, 24, -3, -4, -5, 11, -8, 6, -4, 20]],
+    snare: [[50, 36, 56, 32, 124, 35, 30, 39, 60, 37, 80, 38, 125, 50, 90, 39], [-10, 24, 5, 11, 3, 22, -8, 26, -7, 20, -3, 14, 1, 18, -5, 22]],
+    hat: [[100, 40, 53, 37, 110, 43, 61, 37, 95, 47, 66, 37, 112, 43, 69, 45], [2, 2, 1, 3, 9, 6, 3, -1, 3, 1, 0, -4, 2, 6, 2, 2]],
+  },
+  jazz: {
+    kick: [[52, 40, 50, 42, 44, 42, 46, 44, 52, 42, 46, 42, 46, 42, 44, 44], [-1, 8, 6, 0, 0, 7, 10, 1, 1, -3, 8, -3, -2, 8, 12, 10]],
+    snare: [[60, 38, 40, 43, 75, 37, 47, 45, 58, 42, 48, 45, 78, 42, 51, 48], [1, 12, 8, 2, 1, 10, 7, 5, -1, 10, 8, 3, 2, 10, 9, 0]],
+    // Ride: the lean on two and four, and the skip note just under them
+    hat: [[68, 56, 64, 57, 82, 60, 66, 62, 68, 60, 66, 56, 84, 58, 67, 60], [2, 7, 4, 2, 5, 10, 8, -5, 2, 8, 1, 1, 1, 9, 8, -4]],
+  },
+  latin: {
+    kick: [[62, 30, 38, 46, 56, 32, 42, 40, 60, 40, 42, 46, 58, 40, 42, 40], [5, -12, 7, -6, 3, -10, 9, -12, 7, -8, 6, -8, 3, -10, 8, -12]],
+    snare: [[61, 50, 45, 71, 57, 42, 67, 62, 51, 76, 45, 64, 58, 46, 50, 68], [1, 2, -4, -8, 1, 0, -9, -12, -3, 3, -4, -14, -2, -2, -5, -14]],
+    hat: [[72, 38, 54, 72, 66, 40, 57, 55, 66, 50, 54, 66, 68, 45, 60, 52], [6, 12, 1, 4, 1, 7, -4, -3, -3, 9, -4, -12, -2, 8, -4, -12]],
+  },
+};
+const DRUM_FAMILY = { ballad: 'pop', pop: 'pop', rock: 'rock', house: 'pop', hiphop: 'hiphop', funk: 'funk', bossa: 'latin', reggae: 'funk', jazz: 'jazz' };
+
+/** A bell-curve random number: usually near 0, rarely past 2. */
+const gauss = (rand) => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
+
+/** Looseness that wanders: each value leans on the one before, as players do. */
+function wander(rand, lag) {
+  let x = gauss(rand);
+  return () => (x = x * lag + gauss(rand) * Math.sqrt(1 - lag * lag));
+}
+
+/** A slow wander over time, smooth between points `every` apart. */
+function swell(rand, lag, every, until) {
+  const next = wander(rand, lag);
+  const at = Array.from({ length: Math.ceil(until / every) + 2 }, next);
+  return (t) => {
+    const i = Math.floor(t / every);
+    const f = (1 - Math.cos((t / every - i) * Math.PI)) / 2;
+    return at[i] * (1 - f) + at[i + 1] * f;
+  };
+}
+
+return { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell };
+})();
+const engineModule = (() => {
+// Turns a song (chords, mood, groove, beat, parts, pedal) into notes and
+// controller moves. Pure: the same song always gives the same music.
+const { parseChord, detectKey, scaleOf, voice, near, mod12, noteName, usesFlats, parseProgression } = theoryModule;
+const { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } = feelModule;
+const { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS } = presetsModule;
+
+const PPQ = 480;
+
+const barOf = (beat) => BEATS[beat].meter[0] * unitOf(beat);
+/** One beat of the time signature, in quarter notes. */
+const unitOf = (beat) => 4 / BEATS[beat].meter[1];
+
+function rng(seed) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const EPS = 1e-6;
+
+/** A part with its instrument's usual settings. */
+function newPart(inst, id, over = {}) {
+  const I = INSTRUMENTS[inst];
+  return { id, inst, style: I.style, density: 1, octave: 0, level: 100, pedal: I.pedal, mute: false, ...over };
+}
+
+function starterSong(id) {
+  const s = STARTERS[id];
+  return {
+    title: s.name, bpm: s.bpm, mood: s.mood, groove: s.groove, beat: s.beat,
+    swing: Math.round(GROOVES[s.groove].swing8 * 100), human: 50, colour: false, key: 'auto', seed: 1, programs: true,
+    chords: parseProgression(s.text, barOf(s.beat), unitOf(s.beat)).chords,
+    pedal: { cc: 64, on: 127, off: 0, gap: 140, change: 'chord', out: 'cc', smooth: true },
+    parts: s.parts.map((p, i) => newPart(p.inst, i + 1, p)),
+  };
+}
+
+/** A progression that suits the mood, in the given key or a fitting default. */
+function suggest(mood, key, take, barLen) {
+  const M = MOODS[mood];
+  const k = key ?? { tonic: M.mode === 'major' ? 0 : 9, mode: M.mode };
+  const flats = usesFlats({ tonic: k.tonic, mode: M.mode });
+  return M.prog[take % M.prog.length].split(' ').map((x) => {
+    const [, n, q] = /^(1[01]|\d)(.*)$/.exec(x);
+    return { n: noteName(k.tonic + +n, flats) + q, len: barLen, nudge: 0 };
+  });
+}
+
+function songKey(song) {
+  if (song.key && song.key !== 'auto') {
+    const [tonic, mode] = song.key.split(':');
+    return { tonic: +tonic, mode };
+  }
+  return detectKey(song.chords.map((c) => ({ chord: parseChord(c.n), len: c.len })));
+}
+
+// Adds the mood's extra notes to a plain major or minor triad, staying in key
+function colourChord(chord, wants, scale) {
+  if (chord.rest || !['0,4,7', '0,3,7'].includes(chord.iv.join())) return chord;
+  const add = [];
+  for (const w of wants) {
+    const hit = (w === 7 ? [10, 11] : [14]).find((v) => scale.includes(mod12(chord.root + v)));
+    if (hit) add.push(hit);
+  }
+  return { ...chord, iv: [...chord.iv, ...add] };
+}
+
+/** Pattern hits inside [from, to), in quarter notes from the start of the song. */
+function patternHits(pattern, from, to) {
+  const out = [];
+  for (let s = Math.ceil(from * 4 - EPS); s < to * 4 - EPS; s++) {
+    const c = pattern[s % pattern.length];
+    if (c !== 'x' && c !== 'X') continue;
+    let d = 1;
+    while (d < pattern.length && pattern[(s + d) % pattern.length] === '-') d++;
+    out.push({ t: s / 4, d: d / 4, acc: c === 'X' ? 1.1 : 0.95 });
+  }
+  return out;
+}
+
+function gridHits(step, from, to) {
+  const out = [];
+  for (let i = Math.ceil(from / step - EPS); i * step < to - EPS; i++) out.push({ t: i * step, d: step, acc: 1, i });
+  return out;
+}
+
+// A chord pulled early or pushed late takes its first hit with it
+function placed(hits, c, step) {
+  if (!hits.length || Math.abs(c.s - c.s0) > EPS) {
+    const rest = hits.filter((h) => Math.abs(h.t - c.s0) > EPS && h.t > c.s + EPS);
+    const until = rest[0]?.t ?? c.e;
+    return [{ t: c.s, d: Math.min(until - c.s, Math.max(step, hits[0]?.d ?? step)), acc: 1.05, i: 0 }, ...rest];
+  }
+  return hits;
+}
+
+/** Makes every part of the song. Everything in the result is in ticks. */
+function generate(song) {
+  const mood = MOODS[song.mood];
+  const groove = GROOVES[song.groove];
+  const beat = BEATS[song.beat];
+  const bar = barOf(song.beat);
+  const key = songKey(song);
+  const scale = scaleOf(key);
+  const pulse = beat.meter[1] === 8 ? 1.5 : 1; // the beat you'd tap your foot to
+  const total = song.chords.reduce((n, c) => n + c.len, 0);
+  const length = Math.round(total * PPQ);
+  const ms = (n) => (n * song.bpm * PPQ) / 60000;
+
+  // Swing: stretches the first half of each pair and squeezes the second
+  const swing8 = beat.meter[1] === 8 ? 0.5 : (song.swing ?? groove.swing8 * 100) / 100;
+  const bend = (t, size, at) => {
+    const n = Math.floor(t / size + EPS);
+    const p = Math.max(0, t / size - n);
+    return (n + (p < 0.5 ? p * 2 * at : at + (p - 0.5) * 2 * (1 - at))) * size;
+  };
+  const warp = (t) => bend(bend(t, 0.5, groove.swing16), 1, swing8);
+  const tick = (t) => clamp(Math.round(warp(t) * PPQ), 0, length);
+
+  let at = 0;
+  const chords = song.chords.map((c) => {
+    const parsed = parseChord(c.n) ?? { rest: true, iv: [] };
+    const out = { n: c.n, s0: at, e0: at + c.len, len: c.len, nudge: c.nudge || 0, chord: song.colour ? colourChord(parsed, mood.colour, scale) : parsed };
+    at += c.len;
+    return out;
+  });
+  chords.forEach((c, i) => {
+    const room = Math.min(c.len, chords[i - 1]?.len ?? 0) / 2;
+    c.s = i ? c.s0 + clamp(c.nudge, -room, c.len / 2) : 0;
+  });
+  chords.forEach((c, i) => {
+    c.e = chords[i + 1]?.s ?? total;
+    c.tick = tick(c.s);
+    c.end = tick(c.e);
+  });
+  const secs = (t) => (t * 60) / song.bpm;
+  // Shared by every part, so the band speeds up, drags, swells and calms down together
+  const drift = swell(rng(song.seed * 53 + 7), BAND.driftLag, pulse, total);
+  const loud = swell(rng(song.seed * 97 + 3), PIANO.swellLag, 2, secs(total));
+  const human = song.human / 50; // 1 is as loose as the players measured
+  const ctx = { human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, total, length, ms, tick, chords, warp };
+  const parts = song.parts.map((p) => makePart(p, ctx));
+  // Drums live on channel 10; everyone else gets the next free channel
+  let ch = 0;
+  for (const p of parts) {
+    if (p.drums) { p.channel = 10; continue; }
+    ch = (ch % 16) + 1;
+    if (ch === 10) ch = 11;
+    p.channel = ch;
+  }
+  return { song, parts, chords, key, length, bar: bar * PPQ, meter: beat.meter };
+}
+
+function makePart(part, ctx) {
+  const { song, mood, groove, ms, tick, chords, length, pulse, bar } = ctx;
+  const I = INSTRUMENTS[part.inst];
+  const rand = rng(song.seed * 7919 + part.id * 104729);
+  const { human } = ctx;
+  const raw = [];
+  // delay is in ms; lean is extra loudness for this note within its chord;
+  // even marks a note in a flowing run, where players shape the line and hardly mark the beat
+  const emit = (c, t, d, p, v = 1, delay = 0, lean = 0, even = false) => raw.push({ c, t, d, p, v, delay, lean, even });
+
+  if (I.drums) drums(part, ctx, emit, rand, raw);
+  else {
+    let prev = null;
+    const line = { last: null };
+    chords.forEach((c, i) => {
+      if (c.chord.rest || c.e - c.s < EPS) return;
+      const shift = part.octave * 12;
+      if (I.bass) return bassLine(part, c, chords[i + 1] ?? chords[0], I, shift, ctx, emit, rand);
+      if (part.style === 'melody') return melody(part, c, I, shift, ctx, emit, line);
+      const lift = Math.round(mood.shift * 0.7);
+      const notes = voice(c.chord, prev, {
+        size: I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && c.chord.iv.length > 2, rootless: false,
+      });
+      prev = notes;
+      chordPart(part, c, notes.map((n) => n + shift), I, shift, ctx, emit, rand);
+    });
+  }
+
+  // Groove, dynamics and human looseness. Notes struck together move together, and
+  // each moment leans on the one before instead of jumping about at random.
+  const times = [...new Set(raw.map((n) => Math.round(n.t * 96)))].sort((x, y) => x - y);
+  const early = wander(rand, I.drums ? BAND.drumLag : PIANO.noteLag);
+  const touch = wander(rand, PIANO.touchLag);
+  const own = I.drums ? BAND.drumMs : PIANO.noteMs;
+  const loose = new Map(times.map((k) => [k, { ms: clamp(early(), -2.2, 2.2) * own * human, v: touch() * PIANO.touch * human }]));
+  const mid = raw.reduce((n, x) => n + x.p, 0) / raw.length;
+  let notes = [];
+  for (const n of raw) {
+    const L = loose.get(Math.round(n.t * 96));
+    const inBar = n.t % bar;
+    const onPulse = Math.abs(n.t / pulse - Math.round(n.t / pulse)) < 0.01;
+    const on8 = Math.abs(n.t * 2 - Math.round(n.t * 2)) < 0.01;
+    // Measured drum loudness already knows the bar; everyone else gets it here
+    const metric = n.set ? 1 : inBar < 0.01 ? 1.06 : onPulse ? 1 : on8 ? (1 + groove.ghost) / 2 : groove.ghost;
+    const beatWeight = n.even ? 1 + (metric - 1) * 0.3 : metric;
+    const phrase = Math.sin(((n.t % (bar * 4)) / (bar * 4)) * Math.PI) * 5 - 2 + ctx.loud(n.t) * 5 * human * mood.range;
+    const accent = 1 + (n.v * beatWeight - 1) * mood.range;
+    const line = I.drums ? 0 : clamp((n.p - mid) * PIANO.perSemitone, -6, 6);
+    const late = I.drums && n.p === DRUM_NOTES.kick ? 0 : groove.late + (onPulse ? 0 : groove.off);
+    const lean = ctx.drift(n.t) * BAND.driftMs * human;
+    const t = clamp(tick(n.t) + Math.round(ms(late + lean + L.ms + n.delay)), 0, length - 1);
+    // Fingers come up by the chord change, so nothing old is caught by the next pedal press
+    const end = n.c ? Math.min(tick(n.t + n.d), n.c.end) : Math.min(t + ms(60), length);
+    const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
+    const v = clamp(Math.round((base + phrase + L.v + line + n.lean) * (part.level / 100)), 1, 127);
+    const p = Math.round(n.p);
+    if (p < 0 || p > 127) continue;
+    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length });
+  }
+  const pedalled = part.pedal && !I.drums;
+  const moves = pedalled ? pedal(ctx) : [];
+  if (pedalled) {
+    // Hands hold a new chord down until the foot is back to catch it
+    for (let i = 1; i < moves.length; i++) {
+      if (!moves[i].down) continue;
+      for (const n of notes) if (n.t < moves[i].t && n.t > moves[i - 1].t - ms(80)) n.d = Math.max(n.d, Math.min(n.limit, moves[i].t + Math.round(ms(25))) - n.t);
+    }
+  }
+  notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
+
+  const { out } = song.pedal;
+  return {
+    id: part.id, inst: part.inst, name: I.name, gm: I.gm, sound: I.sound, drums: !!I.drums, mute: part.mute,
+    notes: pedalled && out === 'notes' ? tidy(ringOn(notes, moves, length), length) : notes,
+    // What you hear: the pedal played out as note lengths
+    heard: pedalled ? tidy(ringOn(notes, moves, length), length) : notes,
+    pedal: moves,
+    cc: pedalled && out === 'cc' ? footwork(moves, ctx) : [],
+  };
+}
+
+// One pitch can't sound twice at once: the earlier note stops where the next begins
+function tidy(notes, length) {
+  const last = new Map();
+  const out = [];
+  for (const n of [...notes].sort((a, b) => a.t - b.t || b.d - a.d)) {
+    const before = last.get(n.p);
+    if (before && before.t + before.d > n.t) {
+      if (n.t - before.t < 12) { before.v = Math.max(before.v, n.v); before.d = Math.max(before.d, n.t + n.d - before.t); continue; }
+      before.d = n.t - before.t;
+    }
+    const m = { ...n, d: Math.min(n.d, length - n.t) };
+    last.set(n.p, m);
+    out.push(m);
+  }
+  return out;
+}
+
+/**
+ * Pedal moves: up just after each new chord lands, so the old one is still
+ * ringing as the new one starts, then down again once it's clear.
+ */
+function pedal({ song, chords, length, ms, tick, bar, human, groove, drift }) {
+  // The foot follows the hands: behind the beat when they are
+  const foot = (t) => (t > 0 && t < length ? clamp(t + Math.round(ms(groove.late + drift(t / PPQ) * BAND.driftMs * human)), 1, length - 1) : t);
+  const rand = rng(song.seed * 17 + 5); // one foot: the same for every part
+  const marks = new Map(); // tick -> is there a chord to catch
+  for (const c of chords) {
+    marks.set(foot(c.tick), !c.chord.rest);
+    const step = song.pedal.change === 'bar' ? bar : song.pedal.change === 'half' ? bar / 2 : 0;
+    if (step && !c.chord.rest) {
+      for (let i = Math.floor(c.s / step + EPS) + 1; i * step < c.e - EPS; i++) if (i * step > c.s + 0.25) marks.set(foot(tick(i * step)), true);
+    }
+  }
+  const at = [...marks].sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let down = false;
+  at.forEach(([t, catches], i) => {
+    const room = ((at[i + 1]?.[0] ?? length) - t) / 2; // quick changes need quick feet
+    const gap = Math.max(1, Math.min(room, ms(song.pedal.gap * (1 + clamp(gauss(rand), -1.5, 1.5) * 0.25 * Math.min(1, human)))));
+    const wait = Math.min(1, human) * clamp(PIANO.pedalLift + gauss(rand) * PIANO.pedalSpread, -20, 70);
+    if (down) out.push({ t: Math.max(out.at(-1).t + 1, t + Math.round(Math.min(ms(wait), gap * 0.6))), down: false });
+    down = false;
+    const press = i === 0 && t === 0 ? 0 : Math.max((out.at(-1)?.t ?? 0) + 1, t + Math.round(gap));
+    if (catches && press < (at[i + 1]?.[0] ?? length)) { out.push({ t: press, down: true }); down = true; }
+  });
+  if (down) out.push({ t: length, down: false });
+  return out;
+}
+
+// The controller messages for those moves. A real pedal travels, so instruments that
+// read half-pedalling hear it pass through; a plain on/off pedal switches midway.
+function footwork(moves, { song, ms, length }) {
+  const { cc, on, off, smooth } = song.pedal;
+  const out = [];
+  moves.forEach((m, i) => {
+    const [from, to] = m.down ? [off, on] : [on, off];
+    const room = Math.min(m.t - (moves[i - 1]?.t ?? 0), (moves[i + 1]?.t ?? Infinity) - m.t) / 2;
+    const travel = smooth && m.t > 0 && m.t < length ? Math.min(ms(20), room) : 0;
+    if (travel < 4) return out.push({ t: m.t, cc, v: to });
+    for (const [at, share] of [[-1, 0.2], [-0.4, 0.42], [0, 0.6], [0.5, 0.85], [1, 1]]) {
+      const v = Math.round(from + (to - from) * share);
+      const t = Math.round(m.t + at * travel);
+      if (v !== out.at(-1)?.v) out.push({ t, cc, v });
+    }
+  });
+  return out;
+}
+
+// Holds each note for as long as the pedal would have held it
+function ringOn(notes, moves, length) {
+  return notes.map((n) => {
+    const end = n.t + n.d;
+    let down = false;
+    for (const m of moves) {
+      if (m.t > end || (m.t === end && !m.down)) {
+        return down ? { ...n, d: Math.max(n.d, m.t - n.t) } : n;
+      }
+      down = m.down;
+    }
+    return down ? { ...n, d: length - n.t } : n;
+  });
+}
+
+const RATE = [1, 0.5, 0.25]; // sparse, medium, busy
+
+function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
+  const { mood, beat, pulse, bar, human } = ctx;
+  const { style, density } = part;
+  const span = c.e - c.s;
+  // Fingers never land quite together: the top note leads and sings, the rest sit under it
+  const roll = (list, t, d, v = 1, spread = mood.roll) => {
+    const gap = rand() < 0.3 ? spread : 0; // rolled now and then, not every time
+    list.forEach((p, i) => {
+      const top = i === list.length - 1 && i > 0;
+      const finger = (gauss(rand) * PIANO.chordMs - (top ? PIANO.topEarly : 0)) * human;
+      const weight = (top ? PIANO.topLoud : i ? 0 : PIANO.bassLoud) + gauss(rand) * 5 * human;
+      emit(c, t, d, p, v, i * gap + clamp(finger, -30, 30), weight);
+    });
+  };
+  // How long a key stays down before the next one: sometimes short of it, sometimes past it
+  const held = (d) => d * clamp(PIANO.hold * (0.45 + mood.legato * 0.6) + gauss(rand) * PIANO.holdSpread * 0.7 * human, 0.3, 1.4);
+  // On weak beats a player often touches only part of the chord
+  const some = (h, list) => (weak(h) && list.length > 2 && rand() < 0.4 * Math.min(1, human) ? list.slice(1) : list);
+  const strum = (list, t, d, v) => {
+    const gap = Math.max(7, mood.roll * 0.7) * (1 + gauss(rand) * 0.2 * human); // no two strokes at one speed
+    list.forEach((p, i) => emit(c, t, d, p, v, i * gap + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
+  };
+  const weak = (h) => Math.abs(h.t / pulse - Math.round(h.t / pulse)) > 0.01;
+  const drop = (h) => weak(h) && rand() < mood.skip;
+  const leftAt = (I.left ?? 45) + shift;
+  const root = near(c.chord.bass, leftAt, 24);
+  const fifth = near(c.chord.root + (c.chord.iv.find((v) => v >= 6 && v <= 8) ?? 0), root + 6, 24);
+  const upper = notes.filter((n) => n > root + 2);
+
+  if (style === 'hold') {
+    const step = [span, bar, bar / 2][density];
+    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
+    for (const h of hits) roll(notes, h.t, Math.min(h.d, c.e - h.t), h.acc);
+    if (c.chord.bass !== c.chord.root && I.left) emit(c, c.s, span, root);
+  } else if (style === 'pulse') {
+    const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : pulse * 2;
+    for (const h of placed(gridHits(step, c.s, c.e), c, step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
+    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+  } else if (style === 'comp' || style === 'strum') {
+    const swap = density === 2 ? beat.comp.replace(/\.\./g, '.x').replace(/--/g, '-x') : beat.comp;
+    let hits = patternHits(swap, c.s, c.e);
+    if (density === 0) hits = hits.filter((h, i) => i % 2 === 0);
+    hits = vary(hits.filter((h) => !drop(h)), c, ctx, rand);
+    hits = placed(hits, c, 0.5);
+    hits.forEach((h) => {
+      const d = Math.min(h.d * (style === 'strum' ? 1 : mood.legato), c.e - h.t);
+      if (style === 'strum') {
+        const up = Math.round(h.t * 4) % 4 === 2; // off-beats are upstrokes
+        strum(up ? [...notes].reverse().slice(0, 4) : notes, h.t, d, up ? h.acc * 0.88 : h.acc);
+      } else roll(some(h, notes), h.t, d, h.acc, mood.roll / 3);
+    });
+    if (I.left && style === 'comp') emit(c, c.s, Math.min(span, bar) * 0.9, root, 0.95);
+  } else if (style === 'ballad') {
+    // Left hand: root, then fifth halfway. Right hand: chord on the pulse, broken between
+    const half = Math.min(bar / 2, span);
+    placed(gridHits(half, c.s, c.e), c, half).forEach((h, i) => emit(c, h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
+    const step = [pulse, 0.5, 0.25][density];
+    const seq = upper.length ? upper : notes;
+    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
+      const beatNo = Math.round(((h.t - c.s0) % bar) / pulse * 100) / 100;
+      if (i === 0) roll(seq, h.t, Math.min(pulse, c.e - h.t), 0.95);
+      else if (Number.isInteger(beatNo) && beatNo % 2 === 0) roll(seq.slice(-2), h.t, Math.min(pulse, c.e - h.t), 0.92);
+      else if (!drop(h)) emit(c, h.t, Math.min(held(h.d * 1.5), c.e - h.t), seq[(i * 2 + (i >> 2)) % seq.length], 0.86, 0, 0, true);
+    });
+  } else if (style === 'stride') {
+    const step = density === 2 ? pulse / 2 : pulse;
+    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
+      const n = Math.round(((h.t - c.s0) % bar) / step);
+      const low = i === 0 || n === 0 || (bar === 4 && n % 2 === 0);
+      if (low) emit(c, h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
+      else if (density || n === 1) roll(upper.length ? upper : notes, h.t, h.d * mood.legato, 0.88, mood.roll / 2);
+    });
+  } else {
+    // Arpeggios: the chord spread over about an octave and a half
+    const step = RATE[density];
+    const tones = [...notes, ...notes.map((n) => n + 12)].filter((n) => n <= I.hi + shift + 4).slice(0, notes.length + 2);
+    const down = tones.slice(1, -1).reverse();
+    const run = { arpUp: tones, arpUpDown: [...tones, ...down], alberti: [notes[0], notes.at(-1), notes[1] ?? notes[0], notes.at(-1)] }[style];
+    let last = -1;
+    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
+      if (i && drop(h)) return;
+      let p = run?.[i % run.length];
+      if (!run) {
+        const pool = tones.filter((n) => n !== last);
+        p = i === 0 ? tones[0] : pool[Math.floor(rand() * pool.length)] ?? tones[0];
+      }
+      last = p;
+      emit(c, h.t, Math.min(held(h.d), c.e - h.t), p, i % 4 === 0 ? 1.02 : 0.95, 0, 0, true);
+    });
+    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+  }
+}
+
+// Players don't loop: now and then a weak hit is left out, or a quick one leads into the next
+function vary(hits, c, { human, pulse }, rand) {
+  const often = 0.12 * Math.min(1.5, human);
+  const strong = (t) => Math.abs(t / pulse - Math.round(t / pulse)) < 0.01;
+  const out = [];
+  hits.forEach((h, i) => {
+    if (i && !strong(h.t) && rand() < often) return;
+    out.push(h);
+    const next = hits[i + 1]?.t ?? c.e;
+    if (next - h.t >= 1 && next < c.e && rand() < often) {
+      h.d = Math.min(h.d, next - h.t - 0.25);
+      out.push({ t: next - 0.25, d: 0.2, acc: 0.72 });
+    }
+  });
+  return out;
+}
+
+function bassLine(part, c, next, I, shift, ctx, emit, rand) {
+  const { mood, beat, bar, pulse, scale, human } = ctx;
+  const lo = I.lo + shift;
+  const hi = I.hi + shift;
+  const root = near(c.chord.bass, I.center + shift - 2, lo, hi);
+  const fifthIv = c.chord.iv.find((v) => v >= 6 && v <= 8) ?? 0;
+  const fifth = near(c.chord.root + fifthIv, root + 4, lo, hi);
+  const { style, density } = part;
+  const base = 0.7 + mood.legato * 0.3;
+  const len = () => clamp(base + gauss(rand) * 0.08 * human, 0.4, 1.02);
+  if (style === 'roots') {
+    const step = [c.e - c.s, bar, bar / 2][density];
+    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
+    for (const h of hits) emit(c, h.t, Math.min(h.d * len(), c.e - h.t), root, h.acc);
+  } else if (style === 'follow') {
+    let hits = patternHits(beat.bass, c.s, c.e);
+    if (density === 0) hits = hits.filter((h) => h.acc > 1 || Number.isInteger(h.t));
+    placed(vary(hits, c, ctx, rand), c, 0.5).forEach((h, i, all) => {
+      const colour = density === 2 && i > 0 && rand() < 0.45;
+      const p = colour ? (rand() < 0.5 ? near(c.chord.bass, root + 12, lo, hi) : fifth) : i === all.length - 1 && i > 1 && density ? fifth : root;
+      emit(c, h.t, Math.min(h.d * len(), c.e - h.t), p, h.acc);
+    });
+  } else if (style === 'rootFifth') {
+    const step = [bar / 2, bar / 2, pulse][density];
+    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
+      emit(c, h.t, h.d * len(), i % 2 ? fifth : root, i % 2 ? 0.92 : 1);
+      if (density === 1 && step > 1) emit(c, h.t + step - 0.5, 0.45, i % 2 ? root : fifth, 0.78);
+    });
+  } else if (style === 'octaves') {
+    const step = RATE[density];
+    const top = root + 12 <= hi + 5 ? root + 12 : root;
+    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => emit(c, h.t, h.d * 0.8 * len(), i % 2 ? top : root, i % 2 ? 0.88 : 1.03));
+  } else {
+    // Walking: root on arrival, chord and scale steps between, then a step into the next chord
+    const step = density === 0 ? pulse * 2 : pulse;
+    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    const tones = c.chord.iv.map((v) => mod12(c.chord.root + v));
+    const goal = next.chord.rest ? root : near(next.chord.bass, root, lo, hi);
+    let p = root;
+    hits.forEach((h, i) => {
+      if (i === 0) p = root;
+      else if (i === hits.length - 1) {
+        const side = p > goal ? 1 : -1;
+        p = goal + side * (scale.includes(mod12(goal + side * 2)) && rand() < 0.4 ? 2 : 1);
+      } else {
+        const dir = goal === root ? (rand() < 0.5 ? 1 : -1) : goal > p ? 1 : -1;
+        const pool = i % 2 === 0 ? tones : [...scale, ...tones];
+        let q = p + dir;
+        while (!pool.includes(mod12(q)) || (i % 2 === 0 && Math.abs(q - p) < 2)) q += dir;
+        if (q > hi || q < lo) { q = p - dir; while (!pool.includes(mod12(q))) q -= dir; }
+        p = q;
+      }
+      p = clamp(p, lo, hi + 2);
+      emit(c, h.t, h.d * 0.95 * len(), p, i % 2 ? 1.04 : 0.98);
+      if (density === 2 && rand() < 0.35 && h.d >= 1 && i < hits.length - 1) emit(c, h.t + 0.5, 0.3, p, 0.72);
+    });
+  }
+}
+
+// A tune: a two-bar rhythm that comes back, chord notes on strong beats, steps between
+function melody(part, c, I, shift, ctx, emit, line) {
+  const { song, mood, scale, pulse, bar, human } = ctx;
+  if (!line.rhythm) {
+    const r = rng(song.seed * 31 + part.id);
+    line.rand = r;
+    line.rhythm = [];
+    const step = 0.5;
+    const chance = [0.22, 0.48, 0.8][part.density] * (1 - mood.skip);
+    for (let t = 0; t < bar * 2 - EPS; t += step) {
+      const strong = Math.abs(t % bar) < EPS;
+      const onPulse = Math.abs(t / pulse - Math.round(t / pulse)) < EPS;
+      if (r() < (strong ? 0.9 : onPulse ? chance + 0.2 : chance)) line.rhythm.push(t);
+    }
+    if (!line.rhythm.length) line.rhythm.push(0);
+  }
+  const r = line.rand;
+  const tones = c.chord.iv.map((v) => mod12(c.chord.root + v));
+  const steps = [...scale.filter((s) => tones.includes(s) || !tones.some((t) => !scale.includes(t) && [1, 11].includes(mod12(t - s)))), ...tones];
+  const lo = I.lo + shift + 2;
+  const hi = I.hi + shift - 6;
+  const home = clamp(I.center + shift + mood.shift, lo + 5, hi - 5);
+  const loop = bar * 2;
+  const times = [];
+  for (let k = Math.floor(c.s / loop); k * loop < c.e; k++) for (const t of line.rhythm) times.push(k * loop + t);
+  const hits = placed(times.filter((t) => t >= c.s - EPS && t < c.e - EPS).map((t) => ({ t, d: 0.5, acc: 1 })), c, 0.5);
+  let p = line.last ?? near(tones[1] ?? tones[0], home);
+  hits.forEach((h, i) => {
+    const until = hits[i + 1]?.t ?? c.e;
+    const strong = i === 0 || until - h.t >= pulse;
+    const pool = strong ? tones : steps;
+    const dir = p > home + 7 ? -1 : p < home - 7 ? 1 : r() < 0.5 ? 1 : -1;
+    if (!(strong && pool.includes(mod12(p)) && r() < 0.3)) {
+      let q = p + dir;
+      while (!pool.includes(mod12(q))) q += dir;
+      if (!strong && r() < 0.15) { q += dir; while (!pool.includes(mod12(q))) q += dir; }
+      p = q;
+    }
+    emit(c, h.t, Math.min((until - h.t) * clamp(0.6 + mood.legato * 0.38 + gauss(r) * 0.12 * human, 0.35, 1.08), bar), p, strong ? 1.03 : 0.94, 0, 0, true);
+  });
+  line.last = p;
+}
+
+function drums(part, ctx, emit, rand, raw) {
+  const { song, beat, total, bar, human } = ctx;
+  const { density } = part;
+  const feel = DRUMS[DRUM_FAMILY[song.beat]];
+  const role = (piece) => (piece === 'kick' ? 'kick' : ['snare', 'rim', 'clap'].includes(piece) ? 'snare' : 'hat');
+  // set is the loudness drummers give this piece on this sixteenth
+  const hit = (piece, t, v = 1, soft = 0) => {
+    const [vel, late] = feel?.[role(piece)] ?? [];
+    const pos = Math.round((t % bar) * 4) % 16;
+    const foot = piece === 'pedalhat' ? -12 : null; // the foot comes down ahead of the hands
+    emit(null, t, 0.2, DRUM_NOTES[piece], v, (foot ?? late?.[pos] ?? 0) * Math.min(1.2, human));
+    if (vel) raw.at(-1).set = (piece === 'pedalhat' ? 58 : vel[pos]) - soft + gauss(rand) * 5 * human;
+  };
+  const taken = new Set();
+  for (const [piece, pattern] of Object.entries(beat.kit)) {
+    for (const h of patternHits(pattern, 0, total)) {
+      const cym = piece === 'hat' || piece === 'ride';
+      if (density === 0 && cym && !Number.isInteger(h.t)) continue;
+      taken.add(`${role(piece)}${h.t}`);
+      hit(piece, h.t, h.acc * (feel || !cym ? 1 : 0.78));
+      if (density === 2 && piece === 'hat' && rand() < 0.4 && pattern[Math.round(h.t * 4 + 1) % pattern.length] === '.') hit('hat', h.t + 0.25);
+    }
+  }
+  // Ghost notes: the quiet snare taps between the main hits
+  const ghosts = beat.kit.snare && feel ? [0, 0.12, 0.24][density] * Math.min(1, human) * (song.beat === 'funk' || song.beat === 'hiphop' ? 1.4 : 0.7) : 0;
+  const filled = density && total >= bar * 4;
+  for (let s = 1; s < (filled ? total - 1 : total) * 4; s += 2) {
+    const t = s / 4;
+    if (!taken.has(`snare${t}`) && rand() < ghosts) hit('snare', t, 1, 4);
+  }
+  if (filled) {
+    // A short fill to turn the loop around, never quite the same
+    const shape = [[[1, 72], [0.75, 80], [0.5, 92], [0.25, 108]], [[0.75, 84], [0.5, 74], [0.25, 104]], [[0.5, 90], [0.25, 106]]][Math.floor(rand() * 3)];
+    for (const [back, v] of shape) if (!taken.has(`snare${total - back}`)) { emit(null, total - back, 0.2, DRUM_NOTES[beat.kit.snare ? 'snare' : 'rim']); raw.at(-1).set = v + gauss(rand) * 5 * human; }
+  }
+}
+
+return { PPQ, barOf, unitOf, rng, newPart, starterSong, suggest, songKey, generate };
+})();
+const midiModule = (() => {
+// Writes Standard MIDI Files.
+const { PPQ } = engineModule;
+
+const varLen = (n) => {
+  const out = [n & 127];
+  while ((n >>= 7)) out.unshift((n & 127) | 128);
+  return out;
+};
+const text = (type, s) => {
+  const b = [...new TextEncoder().encode(s)];
+  return [0xff, type, ...varLen(b.length), ...b];
+};
+const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+
+function chunk(events, end) {
+  // At the same moment: notes end, then the pedal moves, then new notes start
+  events.sort((a, b) => a.t - b.t || a.o - b.o);
+  const body = [];
+  let at = 0;
+  for (const e of events) {
+    body.push(...varLen(e.t - at), ...e.b);
+    at = e.t;
+  }
+  body.push(...varLen(Math.max(0, end - at)), 0xff, 0x2f, 0);
+  return [0x4d, 0x54, 0x72, 0x6b, ...u32(body.length), ...body];
+}
+
+function conductor(result) {
+  const { song, chords, meter } = result;
+  const us = Math.round(60e6 / song.bpm);
+  return [
+    { t: 0, o: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] },
+    { t: 0, o: 0, b: [0xff, 0x58, 4, meter[0], Math.log2(meter[1]), meter[1] === 8 ? 36 : 24, 8] },
+    ...chords.map((c) => ({ t: c.tick, o: 1, b: text(6, c.n) })),
+  ];
+}
+
+function partEvents(part, programs) {
+  const ch = part.channel - 1;
+  const ev = [{ t: 0, o: 0, b: text(3, part.name) }];
+  if (programs && !part.drums) ev.push({ t: 0, o: 1, b: [0xc0 | ch, part.gm] });
+  for (const c of part.cc) ev.push({ t: c.t, o: 3, b: [0xb0 | ch, c.cc, c.v] });
+  for (const n of part.notes) {
+    ev.push({ t: n.t, o: 4, b: [0x90 | ch, n.p, n.v] });
+    ev.push({ t: n.t + n.d, o: 2, b: [0x80 | ch, n.p, 0] });
+  }
+  return ev;
+}
+
+/**
+ * Turns generate()'s result into the bytes of a .mid file.
+ * With onlyPart (a part id) the file holds that part alone, as a single track.
+ */
+function toMidi(result, { onlyPart } = {}) {
+  const { song, parts, length } = result;
+  const programs = song.programs !== false;
+  const chosen = parts.filter((p) => (onlyPart ? p.id === onlyPart : !p.mute));
+  const tracks = onlyPart
+    ? chosen.map((p) => chunk([...conductor(result), ...partEvents(p, programs)], length))
+    : [chunk([{ t: 0, o: 0, b: text(3, song.title || 'midigen') }, ...conductor(result)], length),
+      ...chosen.map((p) => chunk(partEvents(p, programs), length))];
+  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, onlyPart ? 0 : 1, 0, tracks.length, PPQ >> 8, PPQ & 255];
+  return Uint8Array.from([...head, ...tracks.flat()]);
+}
+
+return { toMidi };
+})();
+const zipModule = (() => {
+// A plain, uncompressed .zip: enough to hand over several MIDI files at once.
+const crc = (bytes) => {
+  let c = ~0;
+  for (const b of bytes) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+};
+const le = (n, size) => Array.from({ length: size }, (_, i) => (n >>> (8 * i)) & 255);
+
+function zip(files) {
+  const body = [];
+  const index = [];
+  for (const { name, data } of files) {
+    const id = [...new TextEncoder().encode(name)];
+    // Version, UTF-8 names, stored, no time, 1 Jan 1980
+    const meta = [...le(20, 2), ...le(0x800, 2), ...le(0, 2), ...le(0, 2), ...le(33, 2), ...le(crc(data), 4), ...le(data.length, 4), ...le(data.length, 4), ...le(id.length, 2), ...le(0, 2)];
+    index.push(...le(0x02014b50, 4), ...le(20, 2), ...meta, ...le(0, 2), ...le(0, 2), ...le(0, 2), ...le(0, 4), ...le(body.length, 4), ...id);
+    body.push(...le(0x04034b50, 4), ...meta, ...id);
+    for (const b of data) body.push(b);
+  }
+  const count = le(files.length, 2);
+  return Uint8Array.from([...body, ...index, ...le(0x06054b50, 4), ...le(0, 4), ...count, ...count, ...le(index.length, 4), ...le(body.length, 4), ...le(0, 2)]);
+}
+
+return { zip };
+})();
+const audioModule = (() => {
+// A small built-in synth, only for listening in the browser. The exported MIDI
+// has no sound of its own; that comes from the instruments in your DAW.
+
+// osc: [wave, frequency ratio, level]. a/d/s/r: envelope. cut: filter, as a multiple of the pitch.
+const SOUNDS = {
+  keys: { osc: [['triangle', 1, 0.7], ['sine', 2, 0.25], ['sine', 3.01, 0.08]], a: 0.004, d: 1.6, s: 0, r: 0.18, cut: 9, gain: 0.34 },
+  ep: { osc: [['sine', 1, 0.8], ['sine', 2, 0.12], ['sine', 7, 0.05]], a: 0.004, d: 1.9, s: 0.05, r: 0.2, cut: 12, gain: 0.32 },
+  organ: { osc: [['sine', 1, 0.5], ['sine', 2, 0.35], ['sine', 3, 0.2], ['sine', 0.5, 0.3]], a: 0.01, d: 0.1, s: 0.9, r: 0.06, cut: 20, gain: 0.16 },
+  pluck: { osc: [['sawtooth', 1, 0.4], ['triangle', 1, 0.5]], a: 0.002, d: 0.9, s: 0, r: 0.12, cut: 5, sweep: 1, gain: 0.3 },
+  strings: { osc: [['sawtooth', 1.003, 0.4], ['sawtooth', 0.997, 0.4]], a: 0.22, d: 0.3, s: 0.85, r: 0.4, cut: 4, gain: 0.13 },
+  pad: { osc: [['sawtooth', 1.005, 0.35], ['triangle', 0.995, 0.5], ['sine', 2, 0.1]], a: 0.35, d: 0.5, s: 0.8, r: 0.7, cut: 3, gain: 0.15 },
+  synth: { osc: [['square', 1, 0.3], ['sawtooth', 1.005, 0.3]], a: 0.002, d: 0.35, s: 0.05, r: 0.15, cut: 7, sweep: 1, gain: 0.26 },
+  lead: { osc: [['sawtooth', 1, 0.4], ['square', 1.004, 0.25]], a: 0.01, d: 0.3, s: 0.7, r: 0.15, cut: 5, gain: 0.17 },
+  bass: { osc: [['triangle', 1, 0.8], ['sine', 1, 0.4], ['sawtooth', 1, 0.08]], a: 0.005, d: 1.2, s: 0.25, r: 0.08, cut: 8, gain: 0.42 },
+  sbass: { osc: [['sawtooth', 1, 0.5], ['square', 0.5, 0.2]], a: 0.004, d: 0.4, s: 0.5, r: 0.07, cut: 7, sweep: 1, gain: 0.3 },
+};
+
+let ctx;
+let noise;
+let room;
+
+function setup() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+  const n = noise.getChannelData(0);
+  for (let i = 0; i < n.length; i++) n[i] = Math.random() * 2 - 1;
+  room = ctx.createBuffer(2, ctx.sampleRate * 1.4, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = room.getChannelData(c);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+  }
+}
+
+function tone(out, sound, note, at, dur) {
+  const S = SOUNDS[sound];
+  const hz = 440 * 2 ** ((note.p - 69) / 12);
+  const peak = S.gain * (note.v / 127) ** 1.5;
+  const amp = ctx.createGain();
+  const filter = ctx.createBiquadFilter();
+  // Harder notes are brighter as well as louder
+  filter.frequency.setValueAtTime(Math.min(16000, hz * S.cut * (0.3 + 1.2 * (note.v / 127))), at);
+  if (S.sweep) filter.frequency.setTargetAtTime(Math.max(120, hz * 1.5), at, S.d / 3);
+  amp.gain.setValueAtTime(0, at);
+  amp.gain.linearRampToValueAtTime(peak, at + S.a);
+  amp.gain.setTargetAtTime(peak * S.s, at + S.a, S.d / 2.5);
+  const off = at + Math.max(dur, S.a);
+  amp.gain.setTargetAtTime(0, off, S.r / 3);
+  for (const [type, ratio, level] of S.osc) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.value = hz * ratio;
+    g.gain.value = level;
+    o.connect(g).connect(filter);
+    o.start(at);
+    o.stop(off + S.r * 2);
+  }
+  filter.connect(amp).connect(out);
+}
+
+function drum(out, note, at) {
+  const v = (note.v / 127) ** 1.4;
+  const hit = (from, to, len, gain) => {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.setValueAtTime(from, at);
+    o.frequency.exponentialRampToValueAtTime(to, at + len * 0.4);
+    g.gain.setValueAtTime(gain * v, at);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+    o.connect(g).connect(out);
+    o.start(at);
+    o.stop(at + len);
+  };
+  const hiss = (type, freq, len, gain) => {
+    const s = ctx.createBufferSource();
+    const f = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    s.buffer = noise;
+    f.type = type;
+    f.frequency.value = freq;
+    g.gain.setValueAtTime(gain * v, at);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+    s.connect(f).connect(g).connect(out);
+    s.start(at, Math.random() * 0.05, len);
+  };
+  if (note.p === 36) hit(140, 46, 0.32, 0.9);
+  else if (note.p === 38) { hit(230, 160, 0.12, 0.35); hiss('highpass', 1400, 0.2, 0.4); }
+  else if (note.p === 39) hiss('bandpass', 1500, 0.18, 0.7);
+  else if (note.p === 37) { hit(900, 700, 0.04, 0.35); hiss('bandpass', 2600, 0.04, 0.4); }
+  else hiss('highpass', note.p === 51 ? 6000 : 8000, { 46: 0.28, 51: 0.35, 49: 0.9 }[note.p] ?? 0.06, 0.22);
+}
+
+/** Loops whatever source() returns, so edits are heard at the next note. */
+function makePlayer(source) {
+  let bus = null;
+  let timer = 0;
+  let cur = 0; // where scheduling has got to, in ticks
+  let when = 0; // and at what moment that will sound
+  const rate = () => (source().song.bpm * 480) / 60; // ticks a second
+
+  function run() {
+    const now = ctx.currentTime;
+    if (when < now) when = now + 0.03;
+    while (when < now + 0.18) {
+      const { parts, length } = source();
+      if (cur >= length) cur = 0;
+      const tps = rate();
+      const to = Math.min(length, cur + Math.max(1, Math.round(tps * 0.03)));
+      for (const p of parts) {
+        if (p.mute) continue;
+        for (const n of p.heard) {
+          if (n.t < cur || n.t >= to) continue;
+          const at = when + (n.t - cur) / tps;
+          if (p.drums) drum(bus, n, at);
+          else tone(bus, p.sound, n, at, n.d / tps);
+        }
+      }
+      when += (to - cur) / tps;
+      cur = to >= length ? 0 : to;
+    }
+  }
+
+  return {
+    get playing() { return !!bus; },
+    /** The tick being heard right now. */
+    get tick() {
+      const { length } = source();
+      return bus ? (((cur - Math.max(0, when - ctx.currentTime) * rate()) % length) + length) % length : cur;
+    },
+    seek(t) {
+      if (bus) { this.stop(); cur = t; this.play(); } else cur = t;
+    },
+    play() {
+      if (bus) return;
+      if (!ctx) setup();
+      ctx.resume();
+      bus = ctx.createGain();
+      const comp = ctx.createDynamicsCompressor();
+      const verb = ctx.createConvolver();
+      const wet = ctx.createGain();
+      verb.buffer = room;
+      wet.gain.value = 0.12;
+      bus.connect(comp);
+      bus.connect(verb).connect(wet).connect(comp);
+      comp.connect(ctx.destination);
+      when = ctx.currentTime + 0.06;
+      timer = setInterval(run, 30);
+      run();
+    },
+    stop() {
+      if (!bus) return;
+      cur = this.tick;
+      clearInterval(timer);
+      const b = bus;
+      bus = null;
+      b.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+      setTimeout(() => b.disconnect(), 200);
+    },
+  };
+}
+
+return { makePlayer };
+})();
+// The page: keeps the song, draws it, and turns every change into new music.
+const { parseChord, parseProgression, progressionText, diatonic, keyName } = theoryModule;
+const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
+const { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } = engineModule;
+const { toMidi } = midiModule;
+const { zip } = zipModule;
+const { makePlayer } = audioModule;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const options = (list) => list.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
+const named = (table) => options(Object.entries(table).map(([k, v]) => [k, v.name]));
+const within = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const STORE = 'midigen-song';
+
+let song = starterSong('lateNight');
+let result;
+let picked = 0;
+let zoom = 1;
+let takes = 0;
+let px = 40; // width of a quarter note
+const past = [];
+const future = [];
+let lastTag = '';
+let lastAt = 0;
+
+const player = makePlayer(() => result);
+
+/** Every change goes through here: remembers it for undo, then redraws. */
+function change(fn, { tag = '', parts = true, text = true } = {}) {
+  const now = Date.now();
+  // One drag of a slider is one step back, not fifty
+  if (!tag || tag !== lastTag || now - lastAt > 900) past.push(JSON.stringify(song));
+  if (past.length > 100) past.shift();
+  lastTag = tag;
+  lastAt = now;
+  future.length = 0;
+  fn(song);
+  draw({ parts, text });
+}
+
+function step(from, to) {
+  if (!from.length) return;
+  to.push(JSON.stringify(song));
+  song = JSON.parse(from.pop());
+  lastTag = '';
+  draw();
+}
+
+// Leaves the page alone when nothing changed: replacing a button between press and
+// release would swallow the click
+const shown = {};
+const html = (id, code) => { if (shown[id] !== code) $(id).innerHTML = shown[id] = code; };
+
+// A field being typed in keeps what's typed
+const put = (el, v) => { if (document.activeElement !== el || el.type === 'range' || el.tagName === 'SELECT') el.value = v; };
+
+function draw({ parts = true, text = true } = {}) {
+  picked = within(picked, 0, song.chords.length - 1);
+  result = generate(song);
+  const unit = unitOf(song.beat);
+  const six = unit === 0.5;
+
+  for (const id of ['mood', 'groove', 'beat', 'swing', 'human', 'bpm', 'key', 'title']) put($(id), song[id]);
+  $('swingOut').textContent = six ? 'not in 6/8' : +song.swing === 50 ? 'straight' : `${song.swing}%`;
+  $('swing').disabled = six;
+  $('humanOut').textContent = song.human === 0 ? 'on the grid' : song.human === 50 ? 'like the players' : song.human < 50 ? 'tighter' : 'looser';
+  $('colour').checked = song.colour;
+  $('programs').checked = song.programs;
+  $('undo').disabled = !past.length;
+  $('redo').disabled = !future.length;
+  $('dawBpm').textContent = `${song.bpm} BPM`;
+
+  const notes = result.parts.filter((p) => !p.mute).reduce((n, p) => n + p.notes.length, 0);
+  const bars = +(result.length / result.bar).toFixed(2);
+  $('facts').textContent = `${keyName(result.key)}, ${result.meter.join('/')}, ${bars} bar${bars === 1 ? '' : 's'}, ${notes} notes`;
+
+  for (const id of ['cc', 'on', 'off', 'change', 'gap', 'out']) put($(id), song.pedal[id]);
+  $('smooth').checked = song.pedal.smooth;
+  $('ccPick').value = PEDAL_INPUTS.some((p) => p.cc === song.pedal.cc) ? song.pedal.cc : '';
+  for (const id of ['cc', 'ccPick', 'on', 'off', 'flip', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
+  $('ccMsg').textContent = pedalNote();
+
+  if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
+  drawEditor(unit);
+  drawPalette();
+  drawStage(unit);
+  if (parts) drawParts();
+  try { localStorage.setItem(STORE, JSON.stringify(song)); } catch { /* private window: nothing kept */ }
+}
+
+const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
+function pedalNote() {
+  const { cc, on, off, out } = song.pedal;
+  const users = result.parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
+  if (!users) return 'No part has its pedal on. Turn it on under Parts.';
+  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
+  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
+  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
+}
+
+function drawEditor(unit) {
+  const c = song.chords[picked];
+  put($('cName'), c.n);
+  put($('cLen'), +(c.len / unit).toFixed(3));
+  $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
+  const n = Math.round(c.nudge * 8);
+  $('cNudge').value = n;
+  $('cNudge').disabled = picked === 0;
+  $('cNudgeOut').textContent = picked === 0 ? 'the first chord starts on the beat' : n
+    ? `${['a 32nd', 'a 16th', 'a dotted 16th', 'an eighth'][Math.abs(n) - 1]} ${n < 0 ? 'early' : 'late'}` : 'on the beat';
+  const bad = song.chords.filter((x) => !parseChord(x.n));
+  $('cMsg').textContent = bad.length ? `Can't read ${bad.map((x) => `“${x.n}”`).join(', ')}, so it plays as silence. Try Am, Cmaj7 or G7/B.` : '';
+  $('cLeft').disabled = picked === 0;
+  $('cRight').disabled = picked === song.chords.length - 1;
+  $('cDel').disabled = song.chords.length === 1;
+}
+
+function drawPalette() {
+  html('palette', diatonic(songKey(song), $('sevenths').checked).map((n) => `<button type="button" data-n="${n}">${n}</button>`).join(''));
+}
+
+const colourOf = (i) => `var(--c${i % 6})`;
+
+function drawStage(unit) {
+  const total = result.length / 480;
+  const fit = $('scroller').clientWidth - 2 * parseFloat(getComputedStyle($('lane')).marginLeft);
+  px = Math.max(fit / total, 20) * zoom;
+  const w = Math.floor(total * px);
+  const x = (t) => +((t / 480) * px).toFixed(1);
+  $('lane').style.width = `${w}px`;
+
+  const focus = document.activeElement?.dataset?.chord;
+  html('chords', result.chords.map((c, i) => `<div class="ch${i === picked ? ' on' : ''}${parseChord(c.n) ? '' : ' bad'}" style="left:${x(c.s * 480)}px;width:${x((c.e - c.s) * 480)}px"><button type="button" data-chord="${i}" aria-pressed="${i === picked}" title="${esc(c.n)}">${esc(c.n || '?')}<small>${+(c.len / unit).toFixed(2)}${c.nudge ? (c.nudge < 0 ? ', early' : ', late') : ''}</small></button><i data-size="${i}"></i></div>`).join(''));
+  if (focus !== undefined) document.querySelector(`[data-chord="${focus}"]`)?.focus({ preventScroll: true });
+
+  // Piano roll, then a strip for the drums, then the pedal
+  const live = result.parts.map((p, i) => ({ p, i })).filter(({ p }) => !p.mute);
+  const tuned = live.filter(({ p }) => !p.drums);
+  const kits = live.filter(({ p }) => p.drums);
+  const pedals = tuned.filter(({ p }) => p.pedal.length);
+  const all = tuned.flatMap(({ p }) => p.notes.map((n) => n.p));
+  const lo = all.length ? Math.min(...all) - 2 : 48;
+  const hi = all.length ? Math.max(...all) + 2 : 72;
+  const row = 270 / Math.max(24, hi - lo + 1);
+  const y = (p) => +((hi - p) * row).toFixed(1);
+  const rollH = Math.round((hi - lo + 1) * row);
+  const pedalY = rollH + (kits.length ? 44 : 0);
+  const h = pedalY + (pedals.length ? 34 : 0) + 24;
+  const s = [];
+  for (let p = lo; p <= hi; p++) if ([1, 3, 6, 8, 10].includes(p % 12)) s.push(`<rect x="0" y="${y(p)}" width="${w}" height="${row.toFixed(1)}" fill="var(--line)" opacity=".35"/>`);
+  for (let t = 0, n = 1; t < result.length; t += result.bar, n++) {
+    s.push(`<path d="M${x(t)} 0V${h}" stroke="var(--line)" stroke-width="1.5"/>`);
+    if (x(result.bar) > 30 || n % 4 === 1) s.push(`<text x="${x(t) + 5}" y="${h - 7}">${n}</text>`);
+  }
+  const box = (n, yy, hh, i, o) => `<rect x="${x(n.t)}" y="${yy.toFixed(1)}" width="${Math.max(2, x(n.d) - 1)}" height="${hh.toFixed(1)}" rx="1.5" fill="${colourOf(i)}" opacity="${o.toFixed(2)}"/>`;
+  for (const { p, i } of pedals) for (const n of p.heard) s.push(box(n, y(n.p), row, i, 0.2));
+  for (const { p, i } of tuned) for (const n of p.notes) s.push(box(n, y(n.p), Math.max(3, row - 0.6), i, 0.4 + (n.v / 127) * 0.6));
+  const pieces = [51, 46, 42, 44, 39, 38, 37, 36];
+  for (const { p, i } of kits) for (const n of p.notes) s.push(box({ t: n.t, d: 40 }, rollH + 4 + Math.max(0, pieces.indexOf(n.p)) * 4.6, 4, i, 0.25 + (n.v / 127) * 0.75));
+  if (pedals.length) {
+    // One foot: every pedalled part moves together, so one lane shows them all
+    const m = pedals[0].p.pedal;
+    for (let k = 0; k + 1 < m.length; k += 2) s.push(`<rect x="${x(m[k].t)}" y="${pedalY + 12}" width="${Math.max(2, x(m[k + 1].t - m[k].t))}" height="16" rx="2" fill="var(--ink)" opacity=".75"/>`);
+    s.push(`<text x="7" y="${pedalY + 25}" style="fill:var(--bg);font-weight:600">Pedal</text>`);
+  }
+  html('roll', `<svg width="${w}" height="${h}" role="img" aria-label="Piano roll of the generated notes">${s.join('')}</svg>`);
+}
+
+function drawParts() {
+  const focus = document.activeElement?.id;
+  html('parts', song.parts.map((p, i) => {
+    const I = INSTRUMENTS[p.inst];
+    const id = (k) => `id="p${p.id}-${k}" data-part="${p.id}" data-k="${k}"`;
+    const sel = (k, list) => `<select ${id(k)}>${list.map(([v, n]) => `<option value="${v}"${String(p[k]) === String(v) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    return `<div class="part${p.mute ? ' off' : ''}">
+      <label><b style="background:${colourOf(i)}"></b>Instrument ${sel('inst', Object.entries(INSTRUMENTS).map(([k, v]) => [k, v.name]))}</label>
+      <label>Playing style ${sel('style', stylesFor(p.inst).map((k) => [k, STYLES[k]]))}</label>
+      <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
+      ${I.drums ? '<span></span>' : `<label>Octave ${sel('octave', [[-2, '−2'], [-1, '−1'], [0, 'Normal'], [1, '+1'], [2, '+2']])}</label>`}
+      <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
+      <div class="row">
+        ${I.drums ? '' : `<label class="check"><input type="checkbox" ${id('pedal')}${p.pedal ? ' checked' : ''}> Pedal</label>`}
+        <label class="check"><input type="checkbox" ${id('mute')}${p.mute ? ' checked' : ''}> Mute</label>
+        <button type="button" ${id('save')} aria-label="Export ${esc(I.name)}">Export</button>
+        <button type="button" ${id('remove')} aria-label="Remove ${esc(I.name)}"${song.parts.length === 1 ? ' disabled' : ''}>Remove</button>
+      </div></div>`;
+  }).join(''));
+  $('add').disabled = song.parts.length >= 12;
+  if (/^p\d/.test(focus)) $(focus)?.focus({ preventScroll: true });
+}
+
+// ---- Feel
+$('starter').innerHTML = `<option value="">Pick a sketch</option>${named(STARTERS)}`;
+$('mood').innerHTML = named(MOODS);
+$('groove').innerHTML = named(GROOVES);
+$('beat').innerHTML = options(Object.entries(BEATS).map(([k, v]) => [k, `${v.name}, ${v.meter.join('/')}`]));
+$('ccPick').innerHTML = `<option value="">Other</option>${options(PEDAL_INPUTS.map((p) => [p.cc, `${p.cc}: ${p.name}`]))}`;
+$('add').innerHTML = `<option value="">Pick an instrument</option>${named(INSTRUMENTS)}`;
+$('key').innerHTML = options([['auto', 'Work it out'], ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, t) => [`${t}:${mode}`, keyName({ tonic: t, mode })]))]);
+
+const on = (id, type, fn) => $(id).addEventListener(type, fn);
+// Whole numbers in range; anything half-typed is ignored until it makes sense
+const number = (id, lo, hi, set) => {
+  on(id, 'input', () => {
+    const v = Number($(id).value);
+    if ($(id).value !== '' && Number.isInteger(v) && v >= lo && v <= hi) change((s) => set(s, v), { tag: id, parts: false });
+  });
+  on(id, 'blur', () => draw({ parts: false }));
+};
+
+on('starter', 'change', (e) => {
+  const id = e.target.value;
+  if (id) change(() => { song = starterSong(id); picked = 0; });
+  e.target.value = '';
+});
+on('mood', 'change', (e) => change((s) => { s.mood = e.target.value; takes = 0; }));
+on('groove', 'change', (e) => change((s) => { s.groove = e.target.value; s.swing = Math.round(GROOVES[s.groove].swing8 * 100); }));
+on('beat', 'change', (e) => change((s) => {
+  // Chords keep their number of bars when the time signature changes
+  const k = barOf(e.target.value) / barOf(s.beat);
+  s.beat = e.target.value;
+  if (k !== 1) for (const c of s.chords) c.len *= k;
+}));
+for (const id of ['swing', 'human']) on(id, 'input', (e) => change((s) => { s[id] = +e.target.value; }, { tag: id, parts: false }));
+number('bpm', 30, 260, (s, v) => { s.bpm = v; });
+on('take', 'click', () => change((s) => { s.seed += 1; }));
+on('undo', 'click', () => step(past, future));
+on('redo', 'click', () => step(future, past));
+on('title', 'input', (e) => change((s) => { s.title = e.target.value; }, { tag: 'title', parts: false }));
+on('programs', 'change', (e) => change((s) => { s.programs = e.target.checked; }));
+on('colour', 'change', (e) => change((s) => { s.colour = e.target.checked; }));
+
+// ---- Chords
+const len = (v) => within(v, 0.25, 64);
+on('cName', 'input', (e) => change((s) => { s.chords[picked].n = e.target.value.trim(); }, { tag: `name${picked}`, parts: false }));
+on('cLen', 'input', (e) => {
+  const v = Number(e.target.value);
+  if (v > 0) change((s) => { s.chords[picked].len = len(v * unitOf(s.beat)); }, { tag: `len${picked}`, parts: false });
+});
+on('cLen', 'blur', () => draw({ parts: false }));
+on('cNudge', 'input', (e) => change((s) => { s.chords[picked].nudge = +e.target.value / 8; }, { tag: `nudge${picked}`, parts: false }));
+const move = (d) => change((s) => { const [c] = s.chords.splice(picked, 1); picked += d; s.chords.splice(picked, 0, c); });
+on('cLeft', 'click', () => move(-1));
+on('cRight', 'click', () => move(1));
+on('cCopy', 'click', () => change((s) => { s.chords.splice(picked + 1, 0, { ...s.chords[picked] }); picked += 1; }));
+on('cDel', 'click', () => change((s) => { s.chords.splice(picked, 1); }));
+on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
+on('sevenths', 'change', drawPalette);
+on('palette', 'click', (e) => {
+  const n = e.target.dataset.n;
+  if (n) change((s) => { s.chords.splice(picked + 1, 0, { n, len: barOf(s.beat), nudge: 0 }); picked += 1; });
+});
+on('text', 'input', (e) => {
+  const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
+  $('tMsg').textContent = bad.length ? `Left out: ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
+  if (!chords.length) return;
+  change((s) => {
+    // Early and late chords keep their timing while the rest is rewritten
+    chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
+    s.chords = chords;
+  }, { tag: 'text', parts: false, text: false });
+});
+on('text', 'blur', () => { $('tMsg').textContent = ''; draw({ parts: false }); });
+on('suggest', 'click', () => change((s) => {
+  s.chords = suggest(s.mood, s.key === 'auto' ? null : songKey(s), takes++, barOf(s.beat));
+  picked = 0;
+}));
+
+on('chords', 'click', (e) => {
+  const b = e.target.closest('[data-chord]');
+  if (!b) return;
+  picked = +b.dataset.chord;
+  draw({ parts: false });
+});
+on('chords', 'pointerdown', (e) => {
+  const i = e.target.dataset.size;
+  if (i === undefined) return;
+  e.preventDefault();
+  picked = +i;
+  const from = e.clientX;
+  const was = song.chords[picked].len;
+  const scale = px; // the lane rescales as the song grows; the drag shouldn't
+  const go = (m) => {
+    const v = len(Math.max(0.5, Math.round((was + (m.clientX - from) / scale) * 2) / 2));
+    if (v !== song.chords[picked].len) change((s) => { s.chords[picked].len = v; }, { tag: `drag${from}-${picked}`, parts: false });
+  };
+  const end = () => {
+    removeEventListener('pointermove', go);
+    removeEventListener('pointerup', end);
+    removeEventListener('pointercancel', end);
+    lastTag = '';
+    draw({ parts: false });
+  };
+  addEventListener('pointermove', go);
+  addEventListener('pointerup', end);
+  addEventListener('pointercancel', end);
+});
+
+// ---- Parts
+on('parts', 'input', (e) => {
+  const { part, k } = e.target.dataset;
+  if (k !== 'level') return;
+  e.target.parentElement.querySelector('output').textContent = `${e.target.value}%`;
+  change((s) => { s.parts.find((p) => p.id === +part).level = +e.target.value; }, { tag: `level${part}`, parts: false });
+});
+on('parts', 'change', (e) => {
+  const { part, k } = e.target.dataset;
+  if (!part || k === 'level') return;
+  change((s) => {
+    const i = s.parts.findIndex((p) => p.id === +part);
+    const p = s.parts[i];
+    if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { level: p.level, density: p.density, mute: p.mute });
+    else if (k === 'pedal' || k === 'mute') p[k] = e.target.checked;
+    else p[k] = k === 'style' ? e.target.value : +e.target.value;
+  });
+});
+on('parts', 'click', (e) => {
+  const { part, k } = e.target.dataset;
+  if (k === 'remove') change((s) => { s.parts = s.parts.filter((p) => p.id !== +part); });
+  if (k === 'save') saveMidi(+part);
+});
+on('add', 'change', (e) => {
+  const inst = e.target.value;
+  if (inst) change((s) => { s.parts.push(newPart(inst, Math.max(0, ...s.parts.map((p) => p.id)) + 1)); });
+  e.target.value = '';
+});
+
+// ---- Pedal
+number('cc', 0, 119, (s, v) => { s.pedal.cc = v; });
+number('on', 0, 127, (s, v) => { s.pedal.on = v; });
+number('off', 0, 127, (s, v) => { s.pedal.off = v; });
+on('ccPick', 'change', (e) => { if (e.target.value) change((s) => { s.pedal.cc = +e.target.value; }); });
+on('gap', 'change', (e) => change((s) => { s.pedal.gap = +e.target.value; }));
+on('smooth', 'change', (e) => change((s) => { s.pedal.smooth = e.target.checked; }));
+for (const id of ['change', 'out']) on(id, 'change', (e) => change((s) => { s.pedal[id] = e.target.value; }));
+on('flip', 'click', () => change((s) => { [s.pedal.on, s.pedal.off] = [s.pedal.off, s.pedal.on]; }));
+
+// ---- Export
+const fileName = (s) => s.normalize('NFKD').replace(/[^\w -]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'midigen';
+// On claude.ai a page can only save through this, and it doesn't take .mid files
+const hosted = window.claude?.use ? Promise.resolve(window.claude.use('downloads')).catch(() => null) : null;
+
+function say(text, ok) {
+  $('saveMsg').textContent = text;
+  $('saveMsg').classList.toggle('ok', !!ok);
+}
+
+async function save(name, data) {
+  if (!hosted) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: name.endsWith('.zip') ? 'application/zip' : 'audio/midi' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    return say(`Saved ${name}`, true);
+  }
+  const zipped = name.endsWith('.zip');
+  const file = zipped ? name : name.replace(/\.mid$/, '.zip');
+  const downloads = await hosted;
+  if (!downloads) return say('This view can’t save files. Open the page on claude.ai in a browser, or use the downloaded version of Midigen.');
+  try {
+    await downloads.save({ filename: file, data: zipped ? data : zip([{ name, data }]) });
+    say(`Saved ${file}. Unzip it to get the MIDI.`, true);
+  } catch (err) {
+    say({ declined: 'Not saved', rate_limited: 'Another save is still open. Finish that one, then try again.' }[err?.code] ?? 'That file couldn’t be saved here');
+  }
+}
+
+function saveMidi(part) {
+  const p = result.parts.find((x) => x.id === part);
+  save(`${fileName(song.title)}${p ? `-${fileName(p.name)}` : ''}.mid`, toMidi(result, { onlyPart: part }));
+}
+const NOTHING = 'Every part is muted, so there’s nothing to export';
+on('saveAll', 'click', () => (result.parts.some((p) => !p.mute) ? saveMidi() : say(NOTHING)));
+on('saveEach', 'click', () => {
+  const base = fileName(song.title);
+  const live = result.parts.filter((p) => !p.mute);
+  if (!live.length) return say(NOTHING);
+  save(`${base}-parts.zip`, zip(live.map((p, i) => ({ name: `${base}-${i + 1}-${fileName(p.name)}.mid`, data: toMidi(result, { onlyPart: p.id }) }))));
+});
+
+// ---- Playing
+function frame() {
+  const at = (player.tick / 480) * px;
+  $('head').style.transform = `translateX(${at}px)`;
+  if (!player.playing) return;
+  const box = $('scroller');
+  if (box.scrollWidth > box.clientWidth + 4 && (at < box.scrollLeft || at > box.scrollLeft + box.clientWidth * 0.85)) box.scrollLeft = at - 30;
+  requestAnimationFrame(frame);
+}
+function toggle() {
+  if (player.playing) player.stop(); else player.play();
+  $('play').textContent = player.playing ? 'Stop' : 'Play';
+  frame();
+}
+const zoomTo = (z) => { zoom = within(z, 1, 6); drawStage(unitOf(song.beat)); if (!player.playing) frame(); };
+on('play', 'click', toggle);
+on('roll', 'click', (e) => {
+  player.seek(Math.floor(within(((e.clientX - $('roll').getBoundingClientRect().left) / px) * 480, 0, result.length - 1)));
+  if (!player.playing) frame();
+});
+on('zoomIn', 'click', () => zoomTo(zoom * 1.5));
+on('zoomOut', 'click', () => zoomTo(zoom / 1.5));
+addEventListener('keydown', (e) => {
+  const el = e.target;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(checkbox|range)$/.test(el.type)) return;
+  if (e.code === 'Space' && el.tagName !== 'BUTTON' && el.type !== 'checkbox') { e.preventDefault(); toggle(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) step(future, past); else step(past, future); }
+});
+
+// ---- Starting up
+function start(kept) {
+  let saved = kept?.song;
+  try { saved ??= JSON.parse(localStorage.getItem(STORE)); } catch { /* start fresh */ }
+  if (saved) {
+    const blank = song;
+    try {
+      song = { ...blank, ...saved, pedal: { ...blank.pedal, ...saved.pedal } };
+      draw();
+    } catch { song = blank; } // a song from an older version that no longer fits
+  }
+  draw();
+  let width = $('scroller').clientWidth;
+  const watch = new ResizeObserver(() => {
+    if ($('scroller').clientWidth === width) return;
+    width = $('scroller').clientWidth;
+    drawStage(unitOf(song.beat));
+  });
+  watch.observe($('scroller'));
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ song }));
+if (hot?.ready) hot.ready(start); else start(hot?.data);
+
+</script>
+</body>
+</html>

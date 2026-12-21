@@ -221,3 +221,9 @@ test('repeated bars are never the same twice, and no human feel means dead on th
     if (inst === 'bass') assert.ok(generate({ ...s, human: 0 }).parts[0].notes.every((n) => n.t % 120 === 0));
   }
 });
+
+test('midigen.html is up to date with src (run npm run build)', async () => {
+  const { build } = await import('../scripts/build.js');
+  const { readFile } = await import('node:fs/promises');
+  assert.ok((await readFile(new URL('../midigen.html', import.meta.url), 'utf8')) === await build());
+});
