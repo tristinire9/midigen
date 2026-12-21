@@ -2830,7 +2830,12 @@ on('parts', 'change', (e) => {
     const p = s.parts[i];
     if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { level: p.level, density: p.density, mute: p.mute });
     else if (k === 'pedal') p[k] = e.target.checked;
-    else p[k] = k === 'style' ? e.target.value : +e.target.value;
+    else if (k === 'style') {
+      // A held pedal would undo short notes, so the foot comes off; it can be put back under More
+      if (e.target.value === 'short') p.pedal = false;
+      else if (p.style === 'short') p.pedal = INSTRUMENTS[p.inst].pedal;
+      p.style = e.target.value;
+    } else p[k] = +e.target.value;
   });
 });
 on('parts', 'click', (e) => {
