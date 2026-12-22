@@ -181,6 +181,9 @@ pub fn follow(engine: &Engine, song: &Mutex<Song>, now: &Song, repaired: &[Repai
     let mut order: Vec<usize> = (0..now.parts.len()).filter(|i| due(&now.parts[*i])).collect();
     // Basses first, so the others can sit on them
     order.sort_by_key(|i| !is_bass(&now.parts[*i].inst));
+    if !order.is_empty() {
+        shared.view.lock().unwrap().band_says.clear();
+    }
     for i in order {
         let channel = now.parts[i].channel;
         match engine.write(&now, &list, pedal, channel) {

@@ -22,7 +22,7 @@ Every line is chosen as a whole. Each note has a cost, each step from one note t
 | --- | --- |
 | A bass lands on the chord's bass note when the chord changes, then moves by chord and scale notes, with a scale or semitone step into the next chord | [Yamaha](https://hub.yamaha.com/keyboards/k-how-to/what-to-do-when-theres-no-bass-player-part-2/), [Bass Magazine](https://bassmagazine.com/issues/issue-9/jazz-concepts-back-to-the-roots/), [Guitar World](https://www.guitarworld.com/lessons/guitarists-guide-playing-bass) |
 | The bass stays at or under the track's lowest note | *Judgement* |
-| Voices move as little as they can, keep notes both chords share, and don't cross | [Berklee](https://online.berklee.edu/takenote/voice-leading-paradigms-for-harmony-in-music-composition/), [Yi and others](https://arxiv.org/pdf/1209.3767) |
+| Voices move as little as they can, keep notes both chords share, and don't cross | [Berklee](https://online.berklee.edu/takenote/voice-leading-paradigms-for-harmony-in-music-composition/), [Music in Terms of Science](https://arxiv.org/pdf/1209.3767) |
 | No parallel fifths or octaves. Strict in Classical, looser in Pop, Jazz and Bossa, ignored in Rock, Funk, House and Reggae, where they're part of the sound | The same, with the loosening by *judgement* |
 | Close intervals aren't written too low, or they turn to mud | Low interval limits, from [Sweetwater's table](https://www.sweetwater.com/insync/low-interval-limit/) |
 | The third is always there. With only two voices, they're the third and seventh | [Open Music Theory](https://viva.pressbooks.pub/openmusictheory/chapter/jazz-voicings/) |
