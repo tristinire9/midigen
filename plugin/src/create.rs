@@ -205,6 +205,10 @@ impl Engine {
     pub fn read(&self, tune: &Tune, text: &str) -> Result<Typed, String> {
         self.ask("read", json!({ "sketch": tune, "text": text }).to_string())
     }
+    /// The tune's chords, fitted to another beat
+    pub fn rebar(&self, tune: &Tune, beat: &str) -> Result<Vec<Chord>, String> {
+        self.ask("rebar", json!({ "sketch": tune, "beat": beat }).to_string())
+    }
     /// `used` are channels to keep off, unless a part was told to go there
     pub fn make(&self, tune: &Tune, bpm: f64, repeat: u32, used: &[u8]) -> Result<Made, String> {
         self.ask("play", json!({ "sketch": tune, "bpm": bpm, "repeat": repeat, "used": used }).to_string())

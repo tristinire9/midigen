@@ -1,7 +1,7 @@
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-import { parseChord, parseProgression, progressionText, diatonic, keyName } from './theory.js';
+import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } from './engine.js';
@@ -46,6 +46,13 @@ export function createRead(json) {
   const { chords, bad } = parseProgression(text, barOf(s.beat), unitOf(s.beat));
   chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
   return JSON.stringify({ chords, says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
+}
+
+/** The sketch's chords, fitted to another beat. They keep their number of bars, and their lengths if the bar is the same. */
+export function createRebar(json) {
+  const { sketch: s, beat } = JSON.parse(json);
+  const [from, to] = [s.beat, beat].map((b) => ({ bar: barOf(b), unit: unitOf(b) }));
+  return JSON.stringify(from.bar === to.bar && from.unit === to.unit ? s.chords : rebar(s.chords, from, to));
 }
 
 // The chords go round as many times as asked before anything is played, so no two rounds are the same

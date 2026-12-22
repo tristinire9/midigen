@@ -207,11 +207,8 @@ impl CreatePage {
             }
             ui.label("Beat");
             if let Some(b) = choose(ui, "beat", 150.0, &tune.beat, &names(&c.beats, |b| (&b.id, &b.name))) {
-                // Chords keep their number of bars when the time signature changes
-                let bar = |id: &str| c.beats.iter().find(|x| x.id == id).map_or(4.0, |x| x.bar);
-                let k = bar(&b) / bar(&tune.beat);
-                tune.chords.iter_mut().for_each(|c| c.len *= k);
-                tune.beat = b;
+                // Chords keep their number of bars, and still change on beats
+                let _ = self.jobs.send(Job::Beat(b));
             }
             if ui.button("New take").on_hover_text("Plays the same song a little differently").clicked() {
                 tune.seed = tune.seed.wrapping_add(1) % 1_000_000;
@@ -645,5 +642,38 @@ mod tests {
         assert_eq!((p.id, p.style.as_str(), p.level, p.channel, p.pedal), (3, "hold", 80, 5, false));
         swap(&c, &mut p, "drums");
         assert_eq!((p.style.as_str(), p.channel), ("kit", 0));
+    }
+
+    #[test]
+    fn a_new_beat_keeps_chords_on_beats_and_is_undone_at_once() {
+        let plugin = crate::Midigen::default();
+        let mut page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
+        let mut tune = Engine::new().unwrap().start("lateNight").unwrap();
+        let chord = |n: &str, len, nudge| Chord { n: n.into(), len, nudge };
+        tune.beat = "pop".into();
+        tune.chords = vec![chord("Dm9", 2.0, 0.0), chord("G13", 2.0, -0.25), chord("Cmaj9", 4.0, 0.125)];
+        let now = || plugin.settings.sketch.lock().unwrap().clone();
+        {
+            let mut s = plugin.settings.sketch.lock().unwrap();
+            s.tune = Some(tune.clone());
+            s.touch();
+        }
+        for (beat, lens) in [("waltz", [2.0, 1.0, 3.0]), ("sixeight", [1.5, 1.5, 3.0])] {
+            page.remember(&now());
+            let steps = page.past.len();
+            page.jobs.send(Job::Beat(beat.into())).unwrap();
+            let end = Instant::now() + Duration::from_secs(15);
+            while now().tune == Some(tune.clone()) {
+                assert!(Instant::now() < end, "{beat}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut want = Tune { beat: beat.into(), ..tune.clone() };
+            want.chords.iter_mut().zip(lens).for_each(|(c, len)| c.len = len);
+            assert_eq!(now().tune, Some(want));
+            page.remember(&now());
+            assert_eq!(page.past.len(), steps + 1);
+            page.step(true);
+            assert_eq!(now().tune, Some(tune.clone()), "one undo brings back the beat and the chords");
+        }
     }
 }

@@ -2229,7 +2229,7 @@ const createModule = (() => {
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-const { parseChord, parseProgression, progressionText, diatonic, keyName } = theoryModule;
+const { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } = theoryModule;
 const { FADE_INPUTS } = shapeModule;
 const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
 const { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } = engineModule;
@@ -2276,6 +2276,13 @@ function createRead(json) {
   return JSON.stringify({ chords, says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
 }
 
+/** The sketch's chords, fitted to another beat. They keep their number of bars, and their lengths if the bar is the same. */
+function createRebar(json) {
+  const { sketch: s, beat } = JSON.parse(json);
+  const [from, to] = [s.beat, beat].map((b) => ({ bar: barOf(b), unit: unitOf(b) }));
+  return JSON.stringify(from.bar === to.bar && from.unit === to.unit ? s.chords : rebar(s.chords, from, to));
+}
+
 // The chords go round as many times as asked before anything is played, so no two rounds are the same
 function play(sketch, bpm, repeat = 1, used = []) {
   const r = generate({ ...sketch, bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
@@ -2314,7 +2321,7 @@ function createSave(json) {
   return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used), { onlyPart: only ?? undefined })]);
 }
 
-return { pedalNote, createAbout, createStart, createSuggest, createRead, createPlay, createSave };
+return { pedalNote, createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave };
 })();
 const fitModule = (() => {
 // Works out the chords of MIDI that's already there, so new parts can be added that fit it.
@@ -3608,7 +3615,7 @@ const { fixBand, GRIDS } = fixModule;
 const { describe } = reportModule;
 const { songFile } = midiModule;
 const { readMidi, guessInstrument } = readModule;
-const { createAbout, createStart, createSuggest, createRead, createPlay, createSave } = createModule;
+const { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } = createModule;
 const { fitSketch } = fitModule;
 const { listen, chordText, useChords, describeListening } = listenModule;
 const { accompany, lineFor, linesFor, LINES, MANNERS, FEELINGS, ACCOMPANISTS } = accompanyModule;
@@ -3681,6 +3688,7 @@ const choices = () => createAbout();
 const start = (id) => createStart(id);
 const suggest = (json) => createSuggest(json);
 const read = (json) => createRead(json);
+const rebar = (json) => createRebar(json);
 const play = (json) => createPlay(json);
 const saveMade = (json) => createSave(json);
 const fit = (json) => fitSketch(json);
@@ -3712,6 +3720,6 @@ function addPart(json) {
   return JSON.stringify({ line: lineFor(ask.want), notes: flatNotes(r.notes), cc: flatCc(r.cc), says: r.says });
 }
 
-return { about, fix, open, save, mix, master, roles, goals, choices, start, suggest, read, play, saveMade, fit, accompanists, listenTo, addPart };
+return { about, fix, open, save, mix, master, roles, goals, choices, start, suggest, read, rebar, play, saveMade, fit, accompanists, listenTo, addPart };
 })();
 globalThis.midigen = pluginModule;

@@ -249,6 +249,8 @@ pub enum Job {
     Fit,
     /// Chords, as typed
     Read(String),
+    /// Change the beat, and fit the chords to it
+    Beat(String),
     /// The made music as a file: all of it, or one part
     SaveMade(PathBuf, Option<u32>),
     /// A file for each part, in a folder
@@ -458,6 +460,19 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
             }
             r.says
         }),
+        (Ok(Job::Beat(beat)), _) => {
+            // Quick enough to keep the lock, so the chords fitted are the ones there now, and both change at once
+            let mut s = sketch.lock().unwrap();
+            let Some(t) = &mut s.tune else { return };
+            match engine.rebar(t, beat) {
+                Ok(chords) => {
+                    (t.chords, t.beat) = (chords, beat.clone());
+                    s.touch();
+                    Ok(String::new())
+                }
+                Err(e) => Err(e),
+            }
+        }
         (Ok(Job::SaveMade(path, only)), _) => write(*only, path).map(|_| format!("Saved {}. Drag it into your song.", name(path))),
         (Ok(Job::SaveEach(folder)), Some(t)) => (|| {
             let made = engine.make(t, bpm(&now), 1, used)?;

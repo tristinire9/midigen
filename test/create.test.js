@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAbout, createStart, createSuggest, createRead, createPlay, createSave } from '../src/create.js';
+import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } from '../src/create.js';
 import { readMidi } from '../src/read.js';
 import { INSTRUMENTS, STARTERS } from '../src/presets.js';
 import { newPart } from '../src/engine.js';
@@ -73,6 +73,16 @@ test('chords can be typed or suggested', () => {
   assert.ok(play(s).chords.every((c) => c.ok));
   s.chords[0].n = 'H7';
   assert.ok(!play(s).chords[0].ok, 'one it can’t read plays as silence');
+});
+
+test('chords sharing a bar still change on beats in another time signature', () => {
+  const s = { ...start(), beat: 'pop', chords: [{ n: 'Dm9', len: 2, nudge: 0 }, { n: 'G13', len: 2, nudge: -0.25 }, { n: 'Cmaj9', len: 4, nudge: 0.125 }] };
+  const to = (beat) => JSON.parse(createRebar(JSON.stringify({ sketch: s, beat })));
+  const lasting = (...lens) => s.chords.map((c, i) => ({ ...c, len: lens[i] }));
+  assert.deepEqual(to('waltz'), lasting(2, 1, 3));
+  assert.deepEqual(to('sixeight'), lasting(1.5, 1.5, 3));
+  s.chords[0].len = 1.5; // off the beat on purpose, so it stays when only the feel changes
+  assert.deepEqual(to('rock'), s.chords);
 });
 
 test('the saved file holds what was played, pedal and all', () => {
