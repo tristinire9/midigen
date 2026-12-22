@@ -94,9 +94,8 @@ export function bandPage({ player, frame }) {
       const names = (t) => Object.entries(t).map(([v, x]) => [v, x.name]);
       return `<div class="part"><div class="picks"><b style="background:var(--c${(i + 1) % 6})"></b>
         ${sel('inst', ACCOMPANISTS.map((v) => [v, INSTRUMENTS[v].name]), 'Instrument')}${sel('mood', names(FEELINGS), 'Mood')}${sel('style', names(MANNERS), 'Style')}
-        ${sel('line', linesFor(p.inst).map((v) => [v, LINES[v]]), 'Plays')}${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']], 'Busyness')}${sel('octave', [[-1, '−1'], [0, 'Normal'], [1, '+1']], 'Octave')}
-        <button type="button" ${id('take')}>New take</button><button type="button" class="quiet" ${id('remove')}>Remove</button></div>
-        <p>${esc(p.made.says.join(' '))}</p></div>`;
+        ${sel('line', linesFor(p.inst).map((v) => [v, LINES[v]]), 'Plays')}${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']], 'Busyness')}${sel('octave', [[-1, '−1'], [0, 'Normal'], [1, '+1']], 'Octave')}</div>
+        <div class="line"><p>${esc(p.made.says.join(' '))}</p><button type="button" ${id('take')}>New take</button><button type="button" class="quiet" ${id('remove')}>Remove</button></div></div>`;
     }).join('');
     picture();
   }
