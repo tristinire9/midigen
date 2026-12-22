@@ -11,7 +11,7 @@ use nice_plug::context::gui::GuiContext;
 use nice_plug::editor::ResizeHint;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug_egui::baseview::HandlerError;
-use nice_plug_egui::{Frame, NiceEguiApp};
+use nice_plug_egui::{EguiNiceSettings, Frame, NiceEguiApp, RepaintNotifier};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,13 +22,20 @@ const LEAST: (f32, f32) = (SIZE.0, 440.0);
 const MOST: (f32, f32) = (2600.0, 1700.0);
 
 /// Lets the window be dragged to size
-pub fn resizing() -> ResizeHint {
+fn resizing() -> ResizeHint {
     ResizeHint::resizable().with_min_max_logical_size(Some(LogicalSize::new(LEAST.0, LEAST.1)), Some(LogicalSize::new(MOST.0, MOST.1)))
 }
 
 fn sensible((w, h): (f32, f32)) -> (f32, f32) {
     // Something unreadable in a saved song, rather than a size, becomes the usual one
     if w.is_finite() && h.is_finite() { (w.clamp(LEAST.0, MOST.0), h.clamp(LEAST.1, MOST.1)) } else { SIZE }
+}
+
+/// How the window is set up. It's drawn again every 100 ms, by asking `again` each time it's drawn.
+/// egui's own way to ask for that ignores the wait on Windows, and draws without a pause on the
+/// host's own thread, which leaves the host too busy to answer the mouse or close the window.
+pub fn settings(title: &str) -> EguiNiceSettings {
+    EguiNiceSettings { title: title.into(), resize_hint: resizing(), repaint_poll_interval: Duration::from_millis(100), ..Default::default() }
 }
 
 thread_local! {
@@ -76,6 +83,8 @@ pub struct Window {
     midi: Option<(CreatePage, AccompanyPage, EditPage, FixPage)>,
     mix: MixPages,
     page: Page,
+    /// Asks for the window to be drawn again
+    again: RepaintNotifier,
     /// The size to open at, kept with the song
     size: Arc<Mutex<(f32, f32)>>,
     /// Frames drawn since it was opened, and the size it's being opened at
@@ -86,8 +95,8 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(midi: Option<(CreatePage, AccompanyPage, EditPage, FixPage)>, size: Arc<Mutex<(f32, f32)>>) -> Self {
-        Self { midi, mix: MixPages::default(), page: Page::Menu, size, drawn: 0, target: Vec2::new(SIZE.0, SIZE.1), grab: None }
+    pub fn new(midi: Option<(CreatePage, AccompanyPage, EditPage, FixPage)>, again: RepaintNotifier, size: Arc<Mutex<(f32, f32)>>) -> Self {
+        Self { midi, mix: MixPages::default(), page: Page::Menu, again, size, drawn: 0, target: Vec2::new(SIZE.0, SIZE.1), grab: None }
     }
 
     /// Settles the window's size with the host. On a scaled display the window is bigger than the
@@ -157,6 +166,9 @@ fn style(ctx: &egui::Context) {
         v.selection.bg_fill = RED;
         v.selection.stroke = Stroke::new(1.0, INK);
         v.slider_trailing_fill = true;
+        // A blinking cursor asks to be drawn later in the way `settings` describes, so on Windows it
+        // would draw without a pause for as long as a text box is in use
+        v.text_cursor.blink = false;
         let (rest, over) = (Stroke::new(1.0, INK), Color32::from_rgb(0x3f, 0x35, 0x39));
         for (w, fill, line) in [(&mut v.widgets.inactive, FIELD, LINE), (&mut v.widgets.hovered, over, SOFT), (&mut v.widgets.active, over, INK), (&mut v.widgets.open, over, SOFT), (&mut v.widgets.noninteractive, BACK, LINE)] {
             (w.bg_fill, w.weak_bg_fill, w.fg_stroke, w.bg_stroke, w.corner_radius, w.expansion) = (fill, fill, rest, Stroke::new(1.0, line), CornerRadius::same(6), 0.0);
@@ -254,6 +266,7 @@ impl NiceEguiApp for Window {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
+        self.again.request_repaint();
         let whole = ui.max_rect();
         self.fit(ui, whole.size());
         self.page(ui);
@@ -263,7 +276,6 @@ impl NiceEguiApp for Window {
 
 impl Window {
     fn page(&mut self, ui: &mut egui::Ui) {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
         let list = pages(self.midi.is_some(), desk::here());
         // With one thing to do, there's nothing to choose
         if let [only] = list[..] {

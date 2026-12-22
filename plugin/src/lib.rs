@@ -31,7 +31,7 @@ use fixpage::FixPage;
 use nice_plug::context::process::SendEventError;
 use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::prelude::*;
-use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor};
+use nice_plug_egui::{EguiEditor, EguiEditorState, RepaintNotifier, create_egui_editor};
 use player::{Clock, Event, Kind, Player};
 use song::{BEND, PRESSURE, Song};
 use std::sync::atomic::Ordering;
@@ -150,16 +150,17 @@ impl Plugin for Midigen {
     }
 
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let again = RepaintNotifier::new();
         create_egui_editor(
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
-            RepaintNotifier::new(),
-            EguiNiceSettings { title: "Midigen".into(), resize_hint: window::resizing(), ..Default::default() },
+            again.clone(),
+            window::settings("Midigen"),
             window::Window::new(Some((
                 CreatePage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 AccompanyPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 EditPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
-            )), self.settings.window.clone()),
+            )), again, self.settings.window.clone()),
         )
     }
 
