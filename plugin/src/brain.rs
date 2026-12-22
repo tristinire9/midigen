@@ -222,6 +222,8 @@ pub struct View {
     /// What the Create page made last
     pub made: Option<Arc<Made>>,
     pub create_says: String,
+    /// Chords just added to the sketch, for the Create page to select: the first, and how many
+    pub added: Option<(usize, usize)>,
     /// For the Accompany page: its choices, what it heard, and what went wrong or was saved
     pub band: Option<Arc<Band>>,
     pub reading: Option<Arc<Reading>>,
@@ -244,7 +246,8 @@ pub enum Job {
     Save(PathBuf),
     /// Start the sketch over from one of the ready ones
     Start(String),
-    Suggest(u32),
+    /// Add chords that go with these ones; each take is another idea
+    Suggest(Vec<usize>, u32),
     /// Read the chords of the parts that are there, for new ones to go with them
     Fit,
     /// Chords, as typed
@@ -450,10 +453,21 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
             s.touch();
             String::new()
         }),
-        (Ok(Job::Suggest(take)), Some(t)) => engine.suggest(t, *take).map(|c| {
-            change(&|t| t.chords = c.clone());
-            String::new()
-        }),
+        (Ok(Job::Suggest(picked, take)), _) => {
+            // Keeps the lock, as below, so no change made meanwhile is lost
+            let mut s = sketch.lock().unwrap();
+            let Some(t) = &mut s.tune else { return };
+            match engine.suggest(t, picked, *take) {
+                Ok(r) => {
+                    t.chords = r.chords;
+                    s.touch();
+                    drop(s);
+                    shared.view.lock().unwrap().added = Some((r.from, r.count));
+                    Ok(String::new())
+                }
+                Err(e) => Err(e),
+            }
+        }
         (Ok(Job::Read(text)), Some(t)) => engine.read(t, text).map(|r| {
             if !r.chords.is_empty() {
                 change(&|t| t.chords = r.chords.clone());

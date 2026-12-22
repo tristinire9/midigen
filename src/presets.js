@@ -145,6 +145,7 @@ export const PEDAL_INPUTS = [
 ];
 
 const part = (inst, style, density = 1, level = 100, extra = {}) => ({ inst, style, density, level, ...extra });
+// Also the styles a chord can be given: see playedIn
 export const STARTERS = {
   lateNight: { name: 'Late-night piano', bpm: 72, mood: 'romantic', groove: 'laidBack', beat: 'ballad', text: 'Dm9 | G13 | Cmaj9 | Am7 | Dm9 | G7b9 | Cmaj7 | C6',
     parts: [part('piano', 'ballad'), part('bass', 'roots'), part('pad', 'hold', 1, 75)] },
@@ -159,3 +160,14 @@ export const STARTERS = {
   waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',
     parts: [part('piano', 'stride'), part('lead', 'melody', 0, 80)] },
 };
+
+/**
+ * How a part plays a chord that has one of the STARTERS as its style: as the same instrument
+ * does there, or else one that plays alike. With neither, it goes on as it was.
+ */
+export function playedIn(id, part) {
+  const kind = ({ drums, bass, solo, fade }) => [!!drums, !!bass, !!solo, !!fade].join();
+  const like = STARTERS[id].parts;
+  const p = like.find((x) => x.inst === part.inst) ?? like.find((x) => kind(INSTRUMENTS[x.inst]) === kind(INSTRUMENTS[part.inst]));
+  return p ? { ...part, style: p.style, density: p.density } : part;
+}

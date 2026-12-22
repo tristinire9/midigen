@@ -1,10 +1,11 @@
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } from './theory.js';
+import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
-import { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } from './engine.js';
+import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
+import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
 
 const K = 960 / PPQ;
@@ -34,18 +35,17 @@ export const createAbout = () => JSON.stringify({
 
 export const createStart = (id) => JSON.stringify({ ...starterSong(STARTERS[id] ? id : 'lateNight'), fades: { cc: 11, amount: 1 } });
 
-/** Chords that suit the sketch's mood; each take gives the next idea */
+/** Adds chords that go with the ones picked; each take gives another idea */
 export function createSuggest(json) {
-  const { sketch: s, take } = JSON.parse(json);
-  return JSON.stringify(suggest(s.mood, s.key === 'auto' ? null : songKey(s), take, barOf(s.beat)));
+  const { sketch, picked, take } = JSON.parse(json);
+  return JSON.stringify(suggest(sketch, picked, take));
 }
 
-/** Reads typed chords. Ones that were early or late stay so. */
+/** Reads typed chords. Ones that were early or late, or had a style, keep it. */
 export function createRead(json) {
   const { sketch: s, text } = JSON.parse(json);
   const { chords, bad } = parseProgression(text, barOf(s.beat), unitOf(s.beat));
-  chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
-  return JSON.stringify({ chords, says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
+  return JSON.stringify({ chords: carryOver(chords, s.chords), says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
 }
 
 /** The sketch's chords, fitted to another beat. They keep their number of bars, and their lengths if the bar is the same. */

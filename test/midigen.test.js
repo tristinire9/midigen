@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
-import { generate, starterSong, newPart, setStyle, suggest, barOf, unitOf } from '../src/engine.js';
+import { generate, starterSong, newPart, setStyle, barOf, unitOf } from '../src/engine.js';
+import { suggest } from '../src/suggest.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn, playingOf } from '../src/presets.js';
 import { toMidi } from '../src/midi.js';
 import { zip } from '../src/zip.js';
@@ -177,9 +178,59 @@ test('MIDI files read back as written', () => {
   }
 });
 
-test('mood progressions are all readable chords', () => {
-  for (const mood in MOODS) for (let i = 0; i < MOODS[mood].prog.length; i++) for (let tonic = 0; tonic < 12; tonic++) {
-    for (const c of suggest(mood, { tonic, mode: 'minor' }, i, barOf('pop'))) assert.ok(parseChord(c.n), c.n);
+test('suggested chords join the progression', () => {
+  const names = (r) => r.chords.slice(r.from, r.from + r.count).map((c) => c.n);
+  for (const mood in MOODS) for (const id in STARTERS) {
+    const song = { ...starterSong(id), mood };
+    const bar = barOf(song.beat);
+    for (const picked of [[0], [1, 2], [song.chords.length - 1]]) {
+      const ideas = Array.from({ length: 4 }, (_, take) => suggest(song, picked, take));
+      assert.equal(new Set(ideas.map((r) => names(r).join())).size, 4, `${id} ${picked} each take is another idea`);
+      for (const r of ideas) {
+        assert.equal(r.from, picked.at(-1) + 1);
+        assert.deepEqual([...r.chords.slice(0, r.from), ...r.chords.slice(r.from + r.count)], song.chords, 'every chord that was there still is');
+        assert.ok(names(r).every((n) => parseChord(n)), names(r).join());
+        assert.equal((r.chords.reduce((n, c) => n + c.len, 0) / bar) % 4, 0, 'whole phrases');
+        const all = [...r.chords, r.chords[0]];
+        for (let i = r.from; i <= r.from + r.count; i++) assert.ok(all[i].n !== all[i - 1].n, `${names(r)} repeats a chord`);
+      }
+    }
+  }
+});
+
+test('suggestions follow the key, the chords near by and the bar', () => {
+  const song = (text, over) => ({ ...starterSong('lateNight'), ...over, chords: parseProgression(text, 4).chords });
+  const added = (s, picked, take) => { const r = suggest(s, picked, take); return r.chords.slice(r.from, r.from + r.count); };
+  const roots = new Set();
+  for (let take = 0; take < 8; take++) {
+    for (const c of added(song('E | A | B | E'), [0], take)) roots.add(parseChord(c.n).root);
+    assert.ok(added(song('C | F | G | C'), [3], take).every((c) => !/maj7|m7|9/.test(c.n)), 'plain chords stay plain');
+  }
+  assert.ok([4, 9, 11, 1].every((r) => roots.has(r)) && ![0, 5, 7, 10].some((r) => roots.has(r)), 'E major, whatever the mood');
+  assert.notDeepEqual(added(song('Dm7 | G7 | Cmaj7 | Am7'), [0], 0), added(song('Dm7 | G7 | Cmaj7 | Am7'), [2], 0), 'the picked chord matters');
+  assert.equal(suggest(song('Dm7 G7 | Cmaj7'), [0]).from, 2, 'a bar isn’t split');
+  assert.equal(suggest(song('Dm7:3 | G7:3'), [0]).from, 1, 'unless there’s no bar line to wait for');
+  for (const odd of ['NC', 'C5', 'C7sus4']) assert.ok(added(song(odd), [0], 0).length > 1, odd);
+  const styled = song('Dm7 | G7');
+  styled.chords[0].style = 'lofi';
+  assert.ok(added(styled, [0], 0).every((c) => c.style === 'lofi') && added(styled, [1], 0).every((c) => !c.style));
+});
+
+test('a chord can have a style of its own', () => {
+  const plain = { ...starterSong('bossa'), human: 0, parts: ['guitar', 'bass', 'drums', 'piano', 'strings', 'lead'].map((inst, i) => newPart(inst, i + 1)) };
+  const was = generate(plain);
+  assert.deepEqual(generate({ ...plain, chords: plain.chords.map((c) => ({ ...c, style: '' })) }).parts, was.parts);
+  const [from, to] = [was.chords[2].tick, was.chords[3].end];
+  for (const style in STARTERS) {
+    const song = { ...plain, chords: plain.chords.map((c, i) => (i === 2 || i === 3 ? { ...c, style } : c)) };
+    const r = check(song, style);
+    assert.deepEqual(r.chords.map((c) => c.n), was.chords.map((c) => c.n), 'the harmony is the same');
+    const rhythm = (x, k, a, b) => [...new Set(x.parts[k].notes.filter((n) => n.t >= a && n.t < b).map((n) => n.t))].join();
+    if (style !== 'bossa') for (const k of [0, 2, 3]) if (k !== 2 || style !== 'waltz') assert.notEqual(rhythm(r, k, from, to), rhythm(was, k, from, to), `${style} ${k}`);
+    // The kit has no luck of its own to spare: outside the styled bars it hits what it did, fills and ghosts aside
+    const kicks = (x) => x.parts[2].notes.filter((n) => n.p === 36 && (n.t < from || n.t >= to)).map((n) => n.t).join();
+    assert.equal(kicks(r), kicks(was), style);
+    assert.ok(r.parts[0].notes.some((n) => n.t >= to), 'and the rest goes on');
   }
 });
 

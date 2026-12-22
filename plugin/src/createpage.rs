@@ -9,6 +9,7 @@ use crate::song::Part;
 use crate::window::{FIELD, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
 use crossbeam::channel::Sender;
 use egui::{self, Align, Align2, Color32, ComboBox, FontFamily, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Vec2, pos2};
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,23 +35,87 @@ enum Tab {
 }
 const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
 
+/// The selected chords. There's always at least one.
+#[derive(Clone, Debug, PartialEq)]
+struct Picked {
+    /// The one clicked last
+    at: usize,
+    /// All of them, that one included
+    all: BTreeSet<usize>,
+}
+
+impl Default for Picked {
+    fn default() -> Self {
+        Self::from(0, 1)
+    }
+}
+
+impl Picked {
+    fn from(at: usize, count: usize) -> Self {
+        Self { at, all: (at..at + count.max(1)).collect() }
+    }
+    fn first(&self) -> usize {
+        self.all.first().copied().unwrap_or(self.at)
+    }
+    fn last(&self) -> usize {
+        self.all.last().copied().unwrap_or(self.at)
+    }
+    /// Drops any that have gone
+    fn fit(&mut self, count: usize) {
+        self.all.retain(|i| *i < count);
+        if !self.all.contains(&self.at) {
+            *self = Self::from(self.all.first().copied().unwrap_or(self.at.min(count.saturating_sub(1))), 1);
+        }
+    }
+    /// Shift takes everything from the last one clicked, and Ctrl or Cmd adds or drops one
+    fn click(&mut self, i: usize, shift: bool, command: bool) {
+        if shift {
+            self.all = (self.at.min(i)..=self.at.max(i)).collect();
+        } else if !command {
+            *self = Self::from(i, 1);
+        } else if self.all.insert(i) {
+            self.at = i;
+        } else if self.all.len() > 1 {
+            self.all.remove(&i);
+            if self.at == i {
+                self.at = self.first();
+            }
+        }
+    }
+    /// Moves the selected chords one place
+    fn shift(&mut self, chords: &mut [Chord], left: bool) {
+        let to = |i: usize| if left { i - 1 } else { i + 1 };
+        // The one in front goes first, so none is stepped over twice
+        let mut order: Vec<_> = self.all.iter().copied().collect();
+        if !left {
+            order.reverse();
+        }
+        for i in order {
+            chords.swap(i, to(i));
+        }
+        *self = Self { at: to(self.at), all: self.all.iter().map(|i| to(*i)).collect() };
+    }
+}
+
 pub struct CreatePage {
     settings: Arc<Settings>,
     shared: Arc<Shared>,
     jobs: Sender<Job>,
     tab: Tab,
     asked: bool,
-    /// The chord being edited
-    picked: usize,
+    /// The chords being edited
+    picked: Picked,
     /// The part whose details are open
     open: Option<u32>,
     /// Chords as they're being typed
     typed: Option<String>,
     takes: u32,
-    past: Vec<Sketch>,
-    future: Vec<Sketch>,
+    /// Each with the chords that were selected then
+    past: Vec<(Sketch, Picked)>,
+    future: Vec<(Sketch, Picked)>,
     /// The sketch as last drawn, and when it last changed
     last: Option<Sketch>,
+    last_picked: Picked,
     at: Option<Instant>,
 }
 
@@ -101,16 +166,19 @@ fn restyle(c: &Choices, p: &mut Player, style: String) {
 
 impl CreatePage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
-        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: 0, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, at: None }
+        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: Picked::default(), open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, last_picked: Picked::default(), at: None }
     }
 
     /// Notices changes, whoever made them, so they can be undone. One drag of a slider is one step.
     fn remember(&mut self, now: &Sketch) {
         match &self.last {
-            Some(last) if last.same(now) => return,
+            Some(last) if last.same(now) => {
+                self.last_picked = self.picked.clone();
+                return;
+            }
             Some(last) if last.tune.is_some() => {
                 if self.at.is_none_or(|t| t.elapsed() > Duration::from_millis(800)) {
-                    self.past.push(last.clone());
+                    self.past.push((last.clone(), self.last_picked.clone()));
                     if self.past.len() > 100 {
                         self.past.remove(0);
                     }
@@ -121,12 +189,14 @@ impl CreatePage {
             _ => {}
         }
         self.last = Some(now.clone());
+        self.last_picked = self.picked.clone();
     }
 
     fn step(&mut self, back: bool) {
         let (from, to) = if back { (&mut self.past, &mut self.future) } else { (&mut self.future, &mut self.past) };
-        if let (Some(s), Some(last)) = (from.pop(), self.last.take()) {
-            to.push(last);
+        if let (Some((s, picked)), Some(last)) = (from.pop(), self.last.take()) {
+            to.push((last, std::mem::replace(&mut self.picked, picked)));
+            self.last_picked = self.picked.clone();
             let mut real = self.settings.sketch.lock().unwrap();
             *real = s;
             real.touch();
@@ -156,10 +226,15 @@ impl CreatePage {
         let mut s = self.settings.sketch.lock().unwrap().clone();
         self.remember(&s);
         let was = s.clone();
-        let (choices, made, says) = {
-            let v = self.shared.view.lock().unwrap();
-            (v.choices.clone(), v.made.clone(), v.create_says.clone())
+        let (choices, made, says, added) = {
+            let mut v = self.shared.view.lock().unwrap();
+            // Only once the sketch read above has them
+            let here = v.added.is_some_and(|(from, count)| s.tune.as_ref().is_some_and(|t| t.chords.len() >= from + count));
+            (v.choices.clone(), v.made.clone(), v.create_says.clone(), if here { v.added.take() } else { None })
         };
+        if let Some((from, count)) = added {
+            self.picked = Picked::from(from, count);
+        }
         ui.horizontal(|ui| {
             back = menu_button(ui).then_some(Page::Menu);
             ui.label(bold("Create", 20.0));
@@ -192,7 +267,7 @@ impl CreatePage {
             }
             return back;
         };
-        self.picked = self.picked.min(tune.chords.len().saturating_sub(1));
+        self.picked.fit(tune.chords.len());
 
         ui.horizontal(|ui| {
             ui.label("Mood");
@@ -218,7 +293,7 @@ impl CreatePage {
             let start = (s.bar - 1).max(0) * self.shared.bar();
             let now = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) * 960.0 - start as f64;
             let head = (s.plays && now >= 0.0 && now < m.whole as f64).then(|| now % m.length.max(1) as f64);
-            stage(ui, tune, m, &mut self.picked, head);
+            stage(ui, tune, m, &c, &mut self.picked, head);
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -281,16 +356,27 @@ impl CreatePage {
         }
         self.typed = r.has_focus().then_some(text);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Suggest some").clicked() {
-                let _ = self.jobs.send(Job::Suggest(self.takes));
-                self.takes += 1;
-                self.picked = 0;
+            if ui.button("Suggest some").on_hover_text("Adds chords after the selected one that go with your progression. Undo, then click again for another idea.").clicked() {
+                let _ = self.jobs.send(Job::Suggest(self.picked.all.iter().copied().collect(), self.takes));
+                self.takes = self.takes.wrapping_add(1);
             }
-            if let Some(id) = choose(ui, "starter", 150.0, "", &c.starters) {
-                let _ = self.jobs.send(Job::Start(id));
-                self.picked = 0;
+            ui.label("Style");
+            style_box(ui, tune, c, &self.picked);
+            if ui.add_enabled(self.picked.all.len() < tune.chords.len(), egui::Button::new("Select all")).clicked() {
+                self.picked.all = (0..tune.chords.len()).collect();
             }
-            soft(ui, "Start over from a sketch");
+            ui.menu_button("Start over", |ui| {
+                soft(ui, "Replaces everything with a sketch");
+                for n in &c.starters {
+                    if ui.button(&n.name).clicked() {
+                        let _ = self.jobs.send(Job::Start(n.id.clone()));
+                        self.picked = Picked::default();
+                        ui.close();
+                    }
+                }
+            });
+            let many = self.picked.all.len();
+            soft(ui, if many > 1 { format!("{many} selected") } else if tune.chords.len() > 1 { "Shift-click for more".into() } else { String::new() });
         });
         let Some(m) = made else { return };
         ui.horizontal_wrapped(|ui| {
@@ -298,50 +384,72 @@ impl CreatePage {
             soft(ui, "Add");
             for n in &m.palette {
                 if ui.button(n).clicked() {
-                    let at = (self.picked + 1).min(tune.chords.len());
-                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, nudge: 0.0 });
-                    self.picked = at;
+                    let at = (self.picked.last() + 1).min(tune.chords.len());
+                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, nudge: 0.0, style: String::new() });
+                    self.picked = Picked::from(at, 1);
                 }
             }
         });
         ui.separator();
-        let i = self.picked;
-        let Some(chord) = tune.chords.get_mut(i) else { return };
+        // The buttons above may have changed what's there
+        self.picked.fit(tune.chords.len());
+        let several = self.picked.all.len() > 1;
+        let all = self.picked.all.clone();
+        // The first chord is always on the beat, so timing is for the others
+        let timed = Some(self.picked.at).filter(|i| *i > 0).or(all.iter().copied().find(|i| *i > 0));
+        let mut nudge = timed.and_then(|i| tune.chords.get(i)).map_or(0, |c| (c.nudge * 8.0).round() as i32);
+        let (mut new_len, mut new_nudge) = (None, None);
+        let Some(chord) = tune.chords.get_mut(self.picked.at) else { return };
         ui.horizontal(|ui| {
             ui.label("Chord");
-            ui.add(TextEdit::singleline(&mut chord.n).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
+            ui.add_enabled(!several, TextEdit::singleline(&mut chord.n).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
             ui.label(if unit == 0.5 { "Eighths" } else { "Beats" });
             let mut len = chord.len / unit;
             if ui.add(egui::DragValue::new(&mut len).range(0.5..=64.0).speed(0.05).max_decimals(2)).changed() {
-                chord.len = ((len * 2.0).round() / 2.0 * unit).clamp(0.25, 64.0);
+                new_len = Some(((len * 2.0).round() / 2.0 * unit).clamp(0.25, 64.0));
             }
             ui.label("Timing");
-            let mut n = (chord.nudge * 8.0).round() as i32;
+            let n = &mut nudge;
             ui.spacing_mut().slider_width = 90.0;
-            if ui.add_enabled(i > 0, Slider::new(&mut n, -4..=4).show_value(false)).changed() {
-                chord.nudge = n as f64 / 8.0;
+            if ui.add_enabled(timed.is_some(), Slider::new(n, -4..=4).show_value(false)).changed() {
+                new_nudge = Some(*n as f64 / 8.0);
             }
             let by = ["a 32nd", "a 16th", "a dotted 16th", "an eighth"];
-            soft(ui, if i == 0 { "Always on the beat".into() } else if n == 0 { "On the beat".to_string() } else { format!("{} {}", by[n.unsigned_abs() as usize - 1], if n < 0 { "early" } else { "late" }) });
+            let n = nudge;
+            soft(ui, if timed.is_none() { "Always on the beat".into() } else if n == 0 { "On the beat".to_string() } else { format!("{} {}", by[n.unsigned_abs() as usize - 1], if n < 0 { "early" } else { "late" }) });
         });
+        for &i in &all {
+            let c = &mut tune.chords[i];
+            c.len = new_len.unwrap_or(c.len);
+            if i > 0 {
+                c.nudge = new_nudge.unwrap_or(c.nudge);
+            }
+        }
         ui.horizontal(|ui| {
             let many = tune.chords.len();
-            if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
-                tune.chords.swap(i, i - 1);
-                self.picked = i - 1;
+            let (left, right) = (self.picked.first() > 0, self.picked.last() + 1 < many);
+            let mut done = false; // one change at a time
+            if ui.add_enabled(left, egui::Button::new("Move left")).clicked() {
+                self.picked.shift(&mut tune.chords, true);
+                done = true;
             }
-            if ui.add_enabled(i + 1 < many, egui::Button::new("Move right")).clicked() {
-                tune.chords.swap(i, i + 1);
-                self.picked = i + 1;
+            if ui.add_enabled(right, egui::Button::new("Move right")).clicked() && !done {
+                self.picked.shift(&mut tune.chords, false);
+                done = true;
             }
-            if ui.button("Duplicate").clicked() {
-                tune.chords.insert(i + 1, tune.chords[i].clone());
-                self.picked = i + 1;
+            if ui.button("Duplicate").clicked() && !done {
+                let at = self.picked.last() + 1;
+                let copies: Vec<_> = all.iter().map(|i| tune.chords[*i].clone()).collect();
+                self.picked = Picked::from(at, copies.len());
+                tune.chords.splice(at..at, copies);
+                done = true;
             }
-            if ui.add_enabled(many > 1, egui::Button::new("Delete")).clicked() {
-                tune.chords.remove(i);
+            if ui.add_enabled(all.len() < many, egui::Button::new("Delete")).clicked() && !done {
+                let mut i = 0;
+                tune.chords.retain(|_| (!all.contains(&i), i += 1).0);
+                self.picked = Picked::from(self.picked.first().min(tune.chords.len() - 1), 1);
             }
-            if m.chords.get(i).is_some_and(|c| !c.ok) {
+            if all.iter().any(|i| m.chords.get(*i).is_some_and(|c| !c.ok)) {
                 ui.label(RichText::new("Can’t read it, so it’s silent").color(PINK));
             }
         });
@@ -557,20 +665,54 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
     ui.checkbox(&mut tune.programs, "Suggest sounds in saved files");
 }
 
+/// Gives the selected chords a style. Shows the one they share.
+fn style_box(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
+    let mut styles = picked.all.iter().filter_map(|i| tune.chords.get(*i)).map(|c| c.style.as_str());
+    let now = styles.next().unwrap_or("").to_string();
+    let same = styles.all(|s| s == now);
+    let shown = c.starters.iter().find(|n| n.id == now).map_or("Same as the song", |n| n.name.as_str());
+    let mut new = None;
+    ComboBox::from_id_salt("chord style").width(140.0).height(320.0).truncate().selected_text(if same { shown } else { "Different styles" }).show_ui(ui, |ui| {
+        if ui.selectable_label(same && now.is_empty(), "Same as the song").clicked() {
+            new = Some(String::new());
+        }
+        for n in &c.starters {
+            if ui.selectable_label(same && n.id == now, &n.name).clicked() {
+                new = Some(n.id.clone());
+            }
+        }
+    });
+    if let Some(id) = new {
+        for &i in &picked.all {
+            if let Some(c) = tune.chords.get_mut(i) {
+                c.style = id.clone();
+            }
+        }
+    }
+}
+
 /// The chords, and the notes under them
-fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Option<f64>) {
+fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, c: &Choices, picked: &mut Picked, head: Option<f64>) {
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0 + crate::window::spare() * 0.5), Sense::hover());
     let paint = ui.painter().with_clip_rect(area);
     let scale = area.width() / m.length.max(1) as f32;
     let x = |t: i32| area.left() + t as f32 * scale;
+    let styles = c;
     for (i, (c, n)) in m.chords.iter().zip(&tune.chords).enumerate() {
         let r = Rect::from_min_max(pos2(x(c.from), area.top()), pos2((x(c.to) - 2.0).max(x(c.from) + 1.0), area.top() + 30.0));
         let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
         if hit.clicked() {
-            *picked = i;
+            let keys = ui.input(|i| i.modifiers);
+            picked.click(i, keys.shift, keys.command);
         }
-        let fill = if i == *picked { RED } else if hit.hovered() { LINE } else { FIELD };
+        let style = styles.starters.iter().find(|s| s.id == n.style);
+        let fill = if picked.all.contains(&i) { RED } else if hit.hovered() { LINE } else { FIELD };
         paint.rect_filled(r, 4.0, fill);
+        if let Some(s) = style {
+            // Marks a chord with a style of its own
+            paint.hline(r.left() + 4.0..=r.right() - 4.0, r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
+            hit.on_hover_text(&s.name);
+        }
         if !c.ok {
             paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), egui::StrokeKind::Inside);
         }
@@ -627,6 +769,29 @@ mod tests {
     use crate::brain::Engine;
 
     #[test]
+    fn several_chords_can_be_picked_and_moved() {
+        let mut p = Picked::default();
+        p.click(2, false, false);
+        p.click(4, true, false);
+        assert_eq!(p.all, [2, 3, 4].into());
+        p.click(3, false, true);
+        p.click(0, false, true);
+        assert_eq!((p.at, p.all.clone()), (0, [0, 2, 4].into()));
+        p.click(0, false, true);
+        assert_eq!((p.at, p.all.clone()), (2, [2, 4].into()));
+        let mut chords: Vec<_> = ["A", "B", "C", "D", "E"].map(|n| Chord { n: n.into(), len: 4.0, nudge: 0.0, style: String::new() }).into();
+        p.shift(&mut chords, true);
+        assert_eq!(chords.iter().map(|c| c.n.as_str()).collect::<String>(), "ACBED");
+        assert_eq!((p.at, p.all.clone()), (1, [1, 3].into()));
+        p.fit(2);
+        assert_eq!(p, Picked::from(1, 1));
+        p.click(1, false, true);
+        assert_eq!(p, Picked::from(1, 1), "one always stays picked");
+        p.fit(1);
+        assert_eq!(p, Picked::from(0, 1));
+    }
+
+    #[test]
     fn parts_keep_what_makes_sense_when_they_change() {
         let c = Engine::new().unwrap().choices().unwrap();
         let mut p = fresh_part(&c, "piano", 3).unwrap();
@@ -645,11 +810,41 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_join_the_chords_and_an_undo_brings_back_what_was_selected() {
+        let plugin = crate::Midigen::default();
+        let mut page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
+        let tune = Engine::new().unwrap().start("bossa").unwrap();
+        {
+            let mut s = plugin.settings.sketch.lock().unwrap();
+            s.tune = Some(tune.clone());
+            s.touch();
+        }
+        let now = || plugin.settings.sketch.lock().unwrap().tune.clone().unwrap();
+        page.remember(&plugin.settings.sketch.lock().unwrap().clone());
+        page.picked = Picked::from(1, 2);
+        page.remember(&plugin.settings.sketch.lock().unwrap().clone());
+        page.jobs.send(Job::Suggest(vec![1, 2], 0)).unwrap();
+        let end = Instant::now() + Duration::from_secs(15);
+        while plugin.shared.view.lock().unwrap().added.is_none() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(now().chords.len(), tune.chords.len() + 4);
+        assert_eq!((&now().chords[..3], &now().chords[7..]), tune.chords.split_at(3));
+        page.remember(&plugin.settings.sketch.lock().unwrap().clone());
+        page.picked = Picked::from(3, 4);
+        page.step(true);
+        assert_eq!((now(), page.picked.clone()), (tune, Picked::from(1, 2)));
+        page.step(false);
+        assert_eq!((now().chords.len(), page.picked), (12, Picked::from(3, 4)));
+    }
+
+    #[test]
     fn a_new_beat_keeps_chords_on_beats_and_is_undone_at_once() {
         let plugin = crate::Midigen::default();
         let mut page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
         let mut tune = Engine::new().unwrap().start("lateNight").unwrap();
-        let chord = |n: &str, len, nudge| Chord { n: n.into(), len, nudge };
+        let chord = |n: &str, len, nudge| Chord { n: n.into(), len, nudge, style: String::new() };
         tune.beat = "pop".into();
         tune.chords = vec![chord("Dm9", 2.0, 0.0), chord("G13", 2.0, -0.25), chord("Cmaj9", 4.0, 0.125)];
         let now = || plugin.settings.sketch.lock().unwrap().clone();

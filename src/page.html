@@ -52,11 +52,12 @@
 
   <div class="two">
     <section>
-      <div class="line"><h2>Chords</h2><button id="suggest" type="button" class="quiet">Suggest some</button></div>
+      <div class="line"><h2>Chords</h2><button id="suggest" type="button" class="quiet" title="Adds chords after the selected one that go with your progression">Suggest some</button></div>
       <textarea id="text" rows="2" spellcheck="false" autocapitalize="off" aria-label="Chords, with bars split by |" title="Bars split by |   % repeats   C:3 lasts 3 beats   NC is silence"></textarea>
       <div id="palette" class="row"></div>
+      <div class="row pickrow"><label>Style <select id="cStyle" title="How the selected chords are played"></select></label><button id="cAll" type="button">Select all</button><p id="cPicked" role="status"></p></div>
       <p id="cMsg" class="msg" role="status"></p>
-      <details class="fold"><summary>Selected chord: <b id="cWhich"></b></summary><div class="edit">
+      <details class="fold"><summary><span><span id="cHow">Selected chord</span>: <b id="cWhich"></b></span></summary><div class="edit">
         <label>Chord <input id="cName" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
         <label><span id="cLenLabel">Length in beats</span> <input id="cLen" type="number" min="0.5" max="64" step="0.5" inputmode="decimal"></label>
         <label>Timing <output id="cNudgeOut"></output><input id="cNudge" type="range" min="-4" max="4" step="1"></label>

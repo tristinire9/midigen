@@ -20,7 +20,9 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 
 ## Create
 
-- Type chords (`Dm9 | G13 | Cmaj9 Am7`), click them in, or ask for some that suit the mood. Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
+- Type chords (`Dm9 | G13 | Cmaj9 Am7`) or click them in. **Suggest some** adds chords after the selected one that suit your progression and lead into what comes next. Undo and click again for another idea.
+- Select a chord, or several with Shift or Ctrl (Cmd on Mac), and pick a **Style** to have only those played like a lo-fi loop, a bossa trio and so on. The chords, tempo and swing stay as they are.
+- Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.
 - **Playing** sets how the whole band plays: simple chords, arpeggios, light or fancy finger work, tinkles, or building tension. Each instrument does it in its own way, and players with the same finger work take turns. Change one part on its own under Parts, where **More** has how busy it is.
 - **Export** saves one MIDI file with a track per part, or a file each. The sustain pedal goes out on CC 64 unless you pick another number there.

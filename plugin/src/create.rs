@@ -15,6 +15,9 @@ pub struct Chord {
     /// Early (below 0) or late, in quarter notes
     #[serde(default)]
     pub nudge: f64,
+    /// A ready sketch whose way of playing it has, or empty for the song's own
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -186,6 +189,14 @@ pub struct Made {
     pub parts: Vec<MadePart>,
 }
 
+/// The chords with some added, and which those are
+#[derive(Deserialize)]
+pub struct Added {
+    pub chords: Vec<Chord>,
+    pub from: usize,
+    pub count: usize,
+}
+
 #[derive(Deserialize)]
 pub struct Typed {
     pub chords: Vec<Chord>,
@@ -199,8 +210,9 @@ impl Engine {
     pub fn start(&self, id: &str) -> Result<Tune, String> {
         self.ask("start", id.into())
     }
-    pub fn suggest(&self, tune: &Tune, take: u32) -> Result<Vec<Chord>, String> {
-        self.ask("suggest", json!({ "sketch": tune, "take": take }).to_string())
+    /// Adds chords that go with the ones picked
+    pub fn suggest(&self, tune: &Tune, picked: &[usize], take: u32) -> Result<Added, String> {
+        self.ask("suggest", json!({ "sketch": tune, "picked": picked, "take": take }).to_string())
     }
     pub fn read(&self, tune: &Tune, text: &str) -> Result<Typed, String> {
         self.ask("read", json!({ "sketch": tune, "text": text }).to_string())
@@ -272,7 +284,12 @@ mod tests {
             let m = e.make(&t, 100.0, 2, &[]).unwrap();
             assert_eq!((m.parts.len(), m.chords.len(), m.whole), (t.parts.len(), t.chords.len(), m.length * 2), "{}", s.name);
             assert!(m.chords.iter().all(|c| c.ok) && !m.palette.is_empty());
-            t.chords = e.suggest(&t, 1).unwrap();
+            let r = e.suggest(&t, &[1], 1).unwrap();
+            assert_eq!(r.chords.len(), t.chords.len() + r.count, "{}: nothing is lost", s.name);
+            assert_eq!((&r.chords[..r.from], &r.chords[r.from + r.count..]), t.chords.split_at(r.from));
+            t.chords = r.chords;
+            t.chords[0].style = "lofi".into();
+            assert!(e.make(&t, 100.0, 1, &[]).unwrap().parts.iter().all(|p| !p.notes.is_empty()));
             assert!(!e.save_made(&t, 100.0, 1, None, &[]).unwrap().is_empty());
         }
         let t = e.start("lateNight").unwrap();

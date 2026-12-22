@@ -153,6 +153,21 @@ export function parseProgression(text, barLen, unit = 1) {
   return { chords, bad };
 }
 
+/** Carries over what typing can't say, timing and style, from the chords as they were before. */
+export function carryOver(chords, was) {
+  const same = (a, b) => a && b && a.n === b.n;
+  let head = 0;
+  while (same(chords[head], was[head])) head++;
+  let tail = 0;
+  while (tail < Math.min(chords.length, was.length) - head && same(chords.at(-1 - tail), was.at(-1 - tail))) tail++;
+  // Between those, a chord that was only retyped is still the same one
+  const level = chords.length === was.length;
+  return chords.map((c, i) => {
+    const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
+    return old ? { ...c, nudge: old.nudge, ...(old.style ? { style: old.style } : {}) } : c;
+  });
+}
+
 export function progressionText(chords, barLen, unit = 1) {
   const bars = [];
   for (let i = 0; i < chords.length;) {
