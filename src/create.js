@@ -1,7 +1,7 @@
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar, carryOver } from './theory.js';
+import { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
@@ -74,6 +74,7 @@ export function createPlay(json) {
     key: keyName(r.key), length: (r.length / repeat) * K, whole: r.length * K, meter: r.meter,
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
+    basses: bassNames(songKey(sketch)),
     chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({

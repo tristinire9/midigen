@@ -84,6 +84,20 @@ export function parseChord(symbol) {
   return { root, bass, iv: [...new Set(iv)].sort((a, b) => a - b) };
 }
 
+/** A chord symbol over another bass note: G over F# is G/F#. An empty note takes the bass off again. */
+export function overBass(symbol, note) {
+  const plain = String(symbol).trim().replace(/\s*\/\s*[A-Ga-g][#b♯♭]?$/, '');
+  return note ? `${plain}/${note}` : plain;
+}
+
+/** The twelve notes to choose a bass from, spelled to suit the key */
+export function bassNames(key) {
+  if (usesFlats(key)) return FLAT;
+  // With few sharps, Eb and Bb are far more usual than D# and A#
+  const few = [0, 7, 2].includes(mod12(key.tonic + (key.mode === 'minor' ? 3 : 0)));
+  return few ? SHARP.map((n, i) => (i === 3 || i === 10 ? FLAT[i] : n)) : SHARP;
+}
+
 /**
  * Lengths for n chords sharing a bar, each starting on a beat: two in 3/4 are 2 + 1, three
  * in 4/4 are 2 + 1 + 1. Beats are only divided when there are more chords than beats.
@@ -132,12 +146,13 @@ export function rebar(chords, from, to) {
 /**
  * Reads a written progression. Bars are split by "|" or a new line, chords in a
  * bar share its beats, "%" repeats the last chord and "Am:3" lasts 3 beats.
- * barLen is in quarter notes; unit is the length of one beat in quarter notes.
+ * "G / F#" is one chord, as "G/F#" is. barLen is in quarter notes; unit is the length of one beat in quarter notes.
  */
 export function parseProgression(text, barLen, unit = 1) {
   const chords = [];
   const bad = [];
   const tokens = (bar) => bar.trim().split(/\s+/).filter(Boolean);
+  text = text.replace(/([^\s|/])[ \t]*\/[ \t]*(?=[A-Ga-g])/g, '$1/');
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
@@ -166,6 +181,13 @@ export function carryOver(chords, was) {
     const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
     return old ? { ...c, nudge: old.nudge, ...(old.style ? { style: old.style } : {}) } : c;
   });
+}
+
+/** How many of the chords written in a text start before the cursor. One it's inside counts. */
+export function chordsBefore(text, caret) {
+  let end = caret;
+  if (/[^\s|]/.test(text[caret - 1] ?? ' ')) while (/[^\s|]/.test(text[end] ?? ' ')) end++;
+  return parseProgression(text.slice(0, end), 4).chords.length;
 }
 
 export function progressionText(chords, barLen, unit = 1) {

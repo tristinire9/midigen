@@ -20,7 +20,7 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 
 ## Create
 
-- Type chords (`Dm9 | G13 | Cmaj9 Am7`) or click them in. **Suggest some** adds chords after the selected one that suit your progression and lead into what comes next. Undo and click again for another idea.
+- Type chords (`Dm9 | G13 | Cmaj9 Am7`) or click them in where the text cursor is. For a chord over another bass note, type it (`G/F#`) or pick the **Bass note** of the selected chord. **Suggest some** adds chords after the selected one that suit your progression and lead into what comes next. Undo and click again for another idea.
 - Select a chord, or several with Shift or Ctrl (Cmd on Mac), and pick a **Style** to have only those played like a lo-fi loop, a bossa trio and so on. The chords, tempo and swing stay as they are.
 - Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.

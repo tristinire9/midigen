@@ -81,6 +81,8 @@ svg text{font-size:13px;fill:var(--soft)}
 #palette{margin-top:10px}
 .pickrow{align-items:center;gap:12px;margin-top:10px}
 .pickrow p{margin:0;color:var(--soft)}
+#bassRow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+#bassRow select{width:auto}
 #palette button{min-width:52px;padding-inline:10px;background:var(--field)}
 .part{border-top:1.5px solid var(--line);padding:6px 0}
 .part:last-child{border-bottom:1.5px solid var(--line)}
@@ -166,6 +168,7 @@ input,textarea,#fReport,.msg{user-select:text;-webkit-user-select:text}
       <div class="line"><h2>Chords</h2><button id="suggest" type="button" class="quiet" title="Adds chords after the selected one that go with your progression">Suggest some</button></div>
       <textarea id="text" rows="2" spellcheck="false" autocapitalize="off" aria-label="Chords, with bars split by |" title="Bars split by |   % repeats   C:3 lasts 3 beats   NC is silence"></textarea>
       <div id="palette" class="row"></div>
+      <label id="bassRow">Bass note of <b id="bassOf"></b> <select id="bass" title="The note at the bottom of the selected chord, as in G/F#"></select></label>
       <div class="row pickrow"><label>Style <select id="cStyle" title="How the selected chords are played"></select></label><button id="cAll" type="button">Select all</button><p id="cPicked" role="status"></p></div>
       <p id="cMsg" class="msg" role="status"></p>
       <details class="fold"><summary><span><span id="cHow">Selected chord</span>: <b id="cWhich"></b></span></summary><div class="edit">
@@ -362,6 +365,20 @@ function parseChord(symbol) {
   return { root, bass, iv: [...new Set(iv)].sort((a, b) => a - b) };
 }
 
+/** A chord symbol over another bass note: G over F# is G/F#. An empty note takes the bass off again. */
+function overBass(symbol, note) {
+  const plain = String(symbol).trim().replace(/\s*\/\s*[A-Ga-g][#b♯♭]?$/, '');
+  return note ? `${plain}/${note}` : plain;
+}
+
+/** The twelve notes to choose a bass from, spelled to suit the key */
+function bassNames(key) {
+  if (usesFlats(key)) return FLAT;
+  // With few sharps, Eb and Bb are far more usual than D# and A#
+  const few = [0, 7, 2].includes(mod12(key.tonic + (key.mode === 'minor' ? 3 : 0)));
+  return few ? SHARP.map((n, i) => (i === 3 || i === 10 ? FLAT[i] : n)) : SHARP;
+}
+
 /**
  * Lengths for n chords sharing a bar, each starting on a beat: two in 3/4 are 2 + 1, three
  * in 4/4 are 2 + 1 + 1. Beats are only divided when there are more chords than beats.
@@ -410,12 +427,13 @@ function rebar(chords, from, to) {
 /**
  * Reads a written progression. Bars are split by "|" or a new line, chords in a
  * bar share its beats, "%" repeats the last chord and "Am:3" lasts 3 beats.
- * barLen is in quarter notes; unit is the length of one beat in quarter notes.
+ * "G / F#" is one chord, as "G/F#" is. barLen is in quarter notes; unit is the length of one beat in quarter notes.
  */
 function parseProgression(text, barLen, unit = 1) {
   const chords = [];
   const bad = [];
   const tokens = (bar) => bar.trim().split(/\s+/).filter(Boolean);
+  text = text.replace(/([^\s|/])[ \t]*\/[ \t]*(?=[A-Ga-g])/g, '$1/');
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
@@ -444,6 +462,13 @@ function carryOver(chords, was) {
     const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
     return old ? { ...c, nudge: old.nudge, ...(old.style ? { style: old.style } : {}) } : c;
   });
+}
+
+/** How many of the chords written in a text start before the cursor. One it's inside counts. */
+function chordsBefore(text, caret) {
+  let end = caret;
+  if (/[^\s|]/.test(text[caret - 1] ?? ' ')) while (/[^\s|]/.test(text[end] ?? ' ')) end++;
+  return parseProgression(text.slice(0, end), 4).chords.length;
 }
 
 function progressionText(chords, barLen, unit = 1) {
@@ -545,7 +570,7 @@ function near(pc, target, lo = 0, hi = 127) {
   return n;
 }
 
-return { mod12, noteName, parseChord, shareBar, rebar, parseProgression, carryOver, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
+return { mod12, noteName, parseChord, overBass, bassNames, shareBar, rebar, parseProgression, carryOver, chordsBefore, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
 })();
 const presetsModule = (() => {
 // What each instrument, mood, groove and beat means to the engine.
@@ -2544,12 +2569,12 @@ return { describe };
 const suggestModule = (() => {
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-const { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12 } = theoryModule;
+const { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } = theoryModule;
 const { MOODS } = presetsModule;
 const { songKey, barOf, rng } = engineModule;
 
 const EPS = 1e-6;
-const suffixOf = (n) => n.trim().replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '').replace(/\/[A-Ga-g][#b♯♭]?$/, '');
+const suffixOf = (n) => overBass(n).replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '');
 
 // Major, minor, dominant or diminished; nothing for the rest, such as sus chords
 function kindOf({ iv }) {
@@ -2685,7 +2710,7 @@ const createModule = (() => {
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-const { parseChord, parseProgression, progressionText, diatonic, keyName, rebar, carryOver } = theoryModule;
+const { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } = theoryModule;
 const { FADE_INPUTS } = shapeModule;
 const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
 const { generate, starterSong, songKey, barOf, unitOf, PPQ } = engineModule;
@@ -2758,6 +2783,7 @@ function createPlay(json) {
     key: keyName(r.key), length: (r.length / repeat) * K, whole: r.length * K, meter: r.meter,
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
+    basses: bassNames(songKey(sketch)),
     chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
@@ -4327,7 +4353,7 @@ function bandPage({ player, frame }) {
 return { bandPage };
 })();
 // The page: keeps the song, draws it, and turns every change into new music.
-const { parseChord, parseProgression, progressionText, diatonic, keyName, rebar, carryOver } = theoryModule;
+const { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar, carryOver } = theoryModule;
 const { FADE_INPUTS } = shapeModule;
 const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } = presetsModule;
 const { generate, starterSong, newPart, setStyle, songKey, barOf, unitOf } = engineModule;
@@ -4346,6 +4372,7 @@ let song = starterSong('lateNight');
 let result;
 let picked = 0; // the chord clicked last
 let chosen = new Set([0]); // every selected chord, that one included
+let first = false; // the text cursor is ahead of every chord, so the next one added goes there
 let zoom = 1;
 let takes = 0;
 let px = 40; // width of a quarter note
@@ -4372,6 +4399,7 @@ function change(fn, { tag = '', parts = true, text = true } = {}) {
   lastTag = tag;
   lastAt = now;
   future.length = 0;
+  first = false;
   fn(song);
   draw({ parts, text });
 }
@@ -4383,6 +4411,7 @@ function step(from, to) {
   ({ song, picked } = s);
   chosen = new Set(s.chosen);
   lastTag = '';
+  first = false;
   draw();
 }
 
@@ -4448,6 +4477,12 @@ function drawEditor(unit) {
   $('cPicked').textContent = many ? `${all.length} chords selected` : song.chords.length > 1 ? `${c.n || 'Empty'} selected. Shift-click for more.` : '';
   put($('cLen'), +(c.len / unit).toFixed(3));
   $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
+  const chord = parseChord(c.n);
+  const names = bassNames(result.key);
+  $('bassOf').textContent = many ? `${all.length} chords` : c.n || 'empty';
+  $('bass').disabled = !chord || !!chord.rest;
+  html('bass', options([['', chord && !chord.rest ? 'Its own root' : 'None'], ...names.map((n) => [n, n])]));
+  $('bass').value = chord && !chord.rest && chord.bass !== chord.root ? names[chord.bass] : '';
   const timed = picked || all.find((i) => i); // the first chord is always on the beat
   const n = Math.round((song.chords[timed]?.nudge ?? 0) * 8);
   $('cNudge').value = n;
@@ -4610,8 +4645,25 @@ on('cAll', 'click', () => { chosen = new Set(song.chords.keys()); draw({ parts: 
 on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
 on('palette', 'click', (e) => {
   const n = e.target.dataset.n;
-  if (n) change((s) => { const at = selected().at(-1) + 1; s.chords.splice(at, 0, { n, len: barOf(s.beat), nudge: 0 }); pickOnly(at); });
+  if (!n) return;
+  const at = first ? 0 : selected().at(-1) + 1;
+  change((s) => { s.chords.splice(at, 0, { n, len: barOf(s.beat), nudge: 0 }); pickOnly(at); });
 });
+on('bass', 'change', (e) => change((s) => {
+  for (const i of chosen) {
+    const chord = parseChord(s.chords[i].n);
+    if (chord && !chord.rest) s.chords[i].n = overBass(s.chords[i].n, e.target.value);
+  }
+}, { parts: false }));
+// The chord the text cursor is in or after is the selected one, so a chord added goes in at the cursor
+function follow() {
+  const n = chordsBefore($('text').value, $('text').selectionEnd);
+  const was = selected().join();
+  first = n === 0;
+  pickOnly(within(n - 1, 0, song.chords.length - 1));
+  return selected().join() !== was;
+}
+for (const type of ['click', 'keyup', 'select']) on('text', type, () => { if (follow()) draw({ parts: false, text: false }); });
 on('text', 'input', (e) => {
   const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
   const note = bad.length ? `Can't read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
@@ -4619,6 +4671,7 @@ on('text', 'input', (e) => {
   change((s) => {
     // Chords keep their timing and style while the rest is rewritten
     s.chords = carryOver(chords, s.chords);
+    follow();
   }, { tag: 'text', parts: false, text: false });
   $('cMsg').textContent = note;
 });
@@ -4632,6 +4685,7 @@ on('suggest', 'click', () => change((s) => {
 on('chords', 'click', (e) => {
   const b = e.target.closest('[data-chord]');
   if (!b) return;
+  first = false;
   const i = +b.dataset.chord;
   if (e.shiftKey) {
     // Everything from the chord clicked before this one
@@ -4646,6 +4700,7 @@ on('chords', 'pointerdown', (e) => {
   if (i === undefined) return;
   e.preventDefault();
   pickOnly(+i);
+  first = false;
   const from = e.clientX;
   const was = song.chords[picked].len;
   const scale = px; // the lane rescales as the song grows; the drag shouldn't

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
+import { overBass, bassNames, chordsBefore, parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
 import { generate, starterSong, newPart, setStyle, barOf, unitOf } from '../src/engine.js';
 import { suggest } from '../src/suggest.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn, playingOf } from '../src/presets.js';
@@ -211,6 +211,7 @@ test('suggestions follow the key, the chords near by and the bar', () => {
   assert.equal(suggest(song('Dm7 G7 | Cmaj7'), [0]).from, 2, 'a bar isn’t split');
   assert.equal(suggest(song('Dm7:3 | G7:3'), [0]).from, 1, 'unless there’s no bar line to wait for');
   for (const odd of ['NC', 'C5', 'C7sus4']) assert.ok(added(song(odd), [0], 0).length > 1, odd);
+  assert.ok(added(song('Dm9/C | G13/F'), [0], 0).every((c) => !c.n.includes('/')), 'a bass note isn’t copied to other chords');
   const styled = song('Dm7 | G7');
   styled.chords[0].style = 'lofi';
   assert.ok(added(styled, [0], 0).every((c) => c.style === 'lofi') && added(styled, [1], 0).every((c) => !c.style));
@@ -397,4 +398,28 @@ test('the way of playing is recognised, and quick runs lift the pedal', () => {
     assert.equal(playingOf(song), playing);
     assert.equal(song.parts[0].pedal, playing !== 'fancy');
   }
+});
+
+test('a chord can have any bass note, typed or picked', () => {
+  const named = (t) => parseProgression(t, 4).chords.map((c) => c.n);
+  for (const t of ['G/F#', 'G / F#', 'G/ F#', 'G /F#']) assert.deepEqual(named(`C | ${t} | Em`), ['C', 'G/F#', 'Em'], t);
+  assert.deepEqual(named('C6/9 | G / / / | D'), ['C6/9', 'G', 'D']);
+  assert.equal(overBass('G', 'F#'), 'G/F#');
+  assert.equal(overBass('G / B', 'F#'), 'G/F#');
+  assert.equal(overBass('C6/9', 'E'), 'C6/9/E');
+  assert.equal(overBass('G/F#', ''), 'G');
+  for (const mode of ['major', 'minor']) for (let tonic = 0; tonic < 12; tonic++) {
+    bassNames({ tonic, mode }).forEach((n, pc) => assert.equal(parseChord(overBass('G', n)).bass, pc));
+  }
+  const song = starterSong('lateNight');
+  song.chords = parseProgression('G | G/F# | Em', 4).chords;
+  song.parts = [newPart('bass', 1)];
+  const r = generate(song);
+  const c = r.chords[1];
+  assert.equal(r.parts[0].notes.find((n) => n.t >= c.tick - 60 && n.t < c.end - 60).p % 12, 6);
+});
+
+test('finds the chord at the text cursor', () => {
+  const text = 'G | G / F# Em7/D | NC';
+  for (const [caret, n] of [[0, 0], [1, 1], [4, 1], [5, 2], [10, 2], [11, 2], [12, 3], [16, 3], [21, 4]]) assert.equal(chordsBefore(text, caret), n, `at ${caret}`);
 });

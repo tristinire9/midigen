@@ -74,6 +74,8 @@ svg text{font-size:13px;fill:var(--soft)}
 #palette{margin-top:10px}
 .pickrow{align-items:center;gap:12px;margin-top:10px}
 .pickrow p{margin:0;color:var(--soft)}
+#bassRow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+#bassRow select{width:auto}
 #palette button{min-width:52px;padding-inline:10px;background:var(--field)}
 .part{border-top:1.5px solid var(--line);padding:6px 0}
 .part:last-child{border-bottom:1.5px solid var(--line)}

@@ -1,11 +1,11 @@
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-import { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12 } from './theory.js';
+import { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } from './theory.js';
 import { MOODS } from './presets.js';
 import { songKey, barOf, rng } from './engine.js';
 
 const EPS = 1e-6;
-const suffixOf = (n) => n.trim().replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '').replace(/\/[A-Ga-g][#b♯♭]?$/, '');
+const suffixOf = (n) => overBass(n).replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '');
 
 // Major, minor, dominant or diminished; nothing for the rest, such as sus chords
 function kindOf({ iv }) {

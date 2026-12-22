@@ -1,5 +1,5 @@
 // The page: keeps the song, draws it, and turns every change into new music.
-import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar, carryOver } from './theory.js';
+import { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
 import { generate, starterSong, newPart, setStyle, songKey, barOf, unitOf } from './engine.js';
@@ -18,6 +18,7 @@ let song = starterSong('lateNight');
 let result;
 let picked = 0; // the chord clicked last
 let chosen = new Set([0]); // every selected chord, that one included
+let first = false; // the text cursor is ahead of every chord, so the next one added goes there
 let zoom = 1;
 let takes = 0;
 let px = 40; // width of a quarter note
@@ -44,6 +45,7 @@ function change(fn, { tag = '', parts = true, text = true } = {}) {
   lastTag = tag;
   lastAt = now;
   future.length = 0;
+  first = false;
   fn(song);
   draw({ parts, text });
 }
@@ -55,6 +57,7 @@ function step(from, to) {
   ({ song, picked } = s);
   chosen = new Set(s.chosen);
   lastTag = '';
+  first = false;
   draw();
 }
 
@@ -120,6 +123,12 @@ function drawEditor(unit) {
   $('cPicked').textContent = many ? `${all.length} chords selected` : song.chords.length > 1 ? `${c.n || 'Empty'} selected. Shift-click for more.` : '';
   put($('cLen'), +(c.len / unit).toFixed(3));
   $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
+  const chord = parseChord(c.n);
+  const names = bassNames(result.key);
+  $('bassOf').textContent = many ? `${all.length} chords` : c.n || 'empty';
+  $('bass').disabled = !chord || !!chord.rest;
+  html('bass', options([['', chord && !chord.rest ? 'Its own root' : 'None'], ...names.map((n) => [n, n])]));
+  $('bass').value = chord && !chord.rest && chord.bass !== chord.root ? names[chord.bass] : '';
   const timed = picked || all.find((i) => i); // the first chord is always on the beat
   const n = Math.round((song.chords[timed]?.nudge ?? 0) * 8);
   $('cNudge').value = n;
@@ -282,8 +291,25 @@ on('cAll', 'click', () => { chosen = new Set(song.chords.keys()); draw({ parts: 
 on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
 on('palette', 'click', (e) => {
   const n = e.target.dataset.n;
-  if (n) change((s) => { const at = selected().at(-1) + 1; s.chords.splice(at, 0, { n, len: barOf(s.beat), nudge: 0 }); pickOnly(at); });
+  if (!n) return;
+  const at = first ? 0 : selected().at(-1) + 1;
+  change((s) => { s.chords.splice(at, 0, { n, len: barOf(s.beat), nudge: 0 }); pickOnly(at); });
 });
+on('bass', 'change', (e) => change((s) => {
+  for (const i of chosen) {
+    const chord = parseChord(s.chords[i].n);
+    if (chord && !chord.rest) s.chords[i].n = overBass(s.chords[i].n, e.target.value);
+  }
+}, { parts: false }));
+// The chord the text cursor is in or after is the selected one, so a chord added goes in at the cursor
+function follow() {
+  const n = chordsBefore($('text').value, $('text').selectionEnd);
+  const was = selected().join();
+  first = n === 0;
+  pickOnly(within(n - 1, 0, song.chords.length - 1));
+  return selected().join() !== was;
+}
+for (const type of ['click', 'keyup', 'select']) on('text', type, () => { if (follow()) draw({ parts: false, text: false }); });
 on('text', 'input', (e) => {
   const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
   const note = bad.length ? `Can't read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
@@ -291,6 +317,7 @@ on('text', 'input', (e) => {
   change((s) => {
     // Chords keep their timing and style while the rest is rewritten
     s.chords = carryOver(chords, s.chords);
+    follow();
   }, { tag: 'text', parts: false, text: false });
   $('cMsg').textContent = note;
 });
@@ -304,6 +331,7 @@ on('suggest', 'click', () => change((s) => {
 on('chords', 'click', (e) => {
   const b = e.target.closest('[data-chord]');
   if (!b) return;
+  first = false;
   const i = +b.dataset.chord;
   if (e.shiftKey) {
     // Everything from the chord clicked before this one
@@ -318,6 +346,7 @@ on('chords', 'pointerdown', (e) => {
   if (i === undefined) return;
   e.preventDefault();
   pickOnly(+i);
+  first = false;
   const from = e.clientX;
   const was = song.chords[picked].len;
   const scale = px; // the lane rescales as the song grows; the drag shouldn't
