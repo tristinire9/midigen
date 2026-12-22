@@ -1,6 +1,6 @@
 # Midigen
 
-A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time. The plug-in does all of that inside your song. In Studio One it also gives mixing pointers and guides you through a master.
+A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time. Point it at a part you have, and it writes a bass, strings or more to go with it. The plug-in does all of that inside your song. In Studio One it also gives mixing pointers and guides you through a master.
 
 ## Get it
 
@@ -24,6 +24,16 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.
 - **Export** saves one MIDI file with a track per part, or a file each. The sustain pedal goes out on CC 64 unless you pick another number there.
 
+## Accompany
+
+Drop in a MIDI file, such as a piano, and add parts to go with it.
+
+- It hears the chords, key, tune, touch, pedal and timing. If it gets a chord wrong, type the right one and the parts follow.
+- For each new part, choose the instrument, mood and style, and what it plays: a walking or melodic bass, held chords, a countermelody, short repeated notes and more.
+- **New take** writes a part again, a little differently. **Export** saves the new parts, to drag in beside your own.
+
+[docs/accompany.md](docs/accompany.md) has the music theory it follows, and where it falls short.
+
 ## Fix a MIDI
 
 Drop in a file and say what each instrument is. Midigen:
@@ -41,7 +51,7 @@ Everything else in the file is kept as it was. Compare **Fixed** with **Original
 
 `Midigen.vst3` holds two plug-ins:
 
-- **Midigen**, an instrument, has Create and Fix MIDI. It makes no sound of its own: it plays MIDI out to your instruments.
+- **Midigen**, an instrument, has Create, Accompany, Edit and Fix MIDI. It makes no sound of its own: it plays MIDI out to your instruments.
 - **Midigen Mix**, an effect, goes on tracks and on the main output. It leaves the sound alone and listens, for the Mix and Master pages.
 
 Either window has the menu. Mix and Master are only there in Studio One (called Fender Studio Pro since 2026), because they rely on what it tells plug-ins about each channel.
@@ -72,6 +82,20 @@ Under **In your song**, choose the bar it starts at and how many times it goes r
 To keep the result, record onto those tracks and untick **Play in the song**. Or use **Save MIDI**, which includes the pedal and swells, and drag the file in.
 
 Parts keep off channels your other parts are using. If you put one there yourself, it plays instead of what's there.
+
+### Add parts to go with a track
+
+1. Set the track's output to **Midigen**, on a channel of its own, and play it through once. Or open a MIDI file of it.
+2. Open **Accompany**. Under **Go with**, pick the track, or **Everything** to go with all you've sent.
+3. Check the chords it heard, and put right any that are wrong.
+4. Add a part, then choose its instrument, mood, style and what it plays.
+5. For each new part, add an instrument track with the sound you want, set its input to **Midigen** on the channel shown, and turn on its monitor button.
+
+If you play the track in again or change a chord, the new parts follow. **More** has how busy it is, octave, **New take** and **Edit by hand**. A part you've changed by hand is left alone until you change its settings.
+
+Midigen remembers the track once it has heard it, so you can set its output back to its own instrument. If you do, choose **Original**, so new parts follow your timing and not the fixed one.
+
+To keep the result, record onto the new tracks, or use **Save MIDI** and drag the file in at the start of your song.
 
 ### Edit notes and how they sound
 
@@ -162,8 +186,10 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
 | `src/create.js` | The Create page, as the plug-in asks for it |
 | `src/fit.js` | Reads chords from MIDI, so new parts fit it |
+| `src/listen.js` | Hears a track's chords, key, tune, pedal and timing |
+| `src/accompany.js` | Writes a part to go with it |
 | `src/mix.js`, `src/master.js` | Mixing pointers and the steps of a master |
 | `src/audio.js` | The preview synth |
-| `src/app.js`, `src/fixpage.js` | The two pages |
+| `src/app.js`, `src/bandpage.js`, `src/fixpage.js` | The pages: Create, Accompany and Fix a MIDI |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `accompanypage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, `accompany.rs` keeps written parts in step with their track, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |

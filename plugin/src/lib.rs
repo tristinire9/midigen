@@ -2,6 +2,8 @@
 //! repairs them in the light of each other, and sends them on to the instruments. It also makes
 //! parts of its own from chords, and plays them in time with the song.
 //! Midigen Mix, in the same file, listens to the sound of each track: see `ear.rs`.
+pub mod accompany;
+mod accompanypage;
 pub mod advice;
 pub mod brain;
 pub mod create;
@@ -18,6 +20,7 @@ pub mod player;
 pub mod song;
 pub mod window;
 
+use accompanypage::AccompanyPage;
 use brain::{Job, Shared};
 use create::Sketch;
 use createpage::CreatePage;
@@ -148,6 +151,7 @@ impl Plugin for Midigen {
             EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
             window::Window::new(Some((
                 CreatePage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
+                AccompanyPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 EditPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
             ))),
@@ -166,6 +170,7 @@ impl Plugin for Midigen {
         let Self { settings, shared, player, incoming, outgoing, late, taps, .. } = self;
         shared.blocks.fetch_add(1, Ordering::Relaxed);
         shared.amount.store(settings.amount.value() as u32, Ordering::Relaxed);
+        shared.original.store(!settings.repaired.value(), Ordering::Relaxed);
         incoming.clear();
         outgoing.clear();
         outgoing.append(late);

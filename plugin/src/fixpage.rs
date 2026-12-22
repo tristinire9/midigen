@@ -23,6 +23,22 @@ pub struct FixPage {
     clearing: bool,
 }
 
+/// Which version of the song's own parts plays
+pub fn fixed_or_original(ui: &mut egui::Ui, host: &GuiContext, settings: &Settings) {
+    let set = host.param_setter();
+    let now = settings.repaired.value();
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 2.0);
+    for (on, name) in [(true, "Fixed"), (false, "Original")] {
+        let b = egui::Button::new(bold(name, 15.0)).fill(if now == on { RED } else { FIELD }).min_size(Vec2::new(86.0, 34.0));
+        if ui.add(b).clicked() && now != on {
+            set.begin_set_parameter(&settings.repaired);
+            set.set_parameter(&settings.repaired, on);
+            set.end_set_parameter(&settings.repaired);
+        }
+    }
+    ui.spacing_mut().item_spacing.x = gap;
+}
+
 impl FixPage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
         Self { settings, shared, jobs, host: None, open: None, tuning: false, clearing: false }
@@ -68,16 +84,7 @@ impl FixPage {
                 let host = self.host.clone();
                 if let Some(host) = &host {
                     let set = host.param_setter();
-                    let now = self.settings.repaired.value();
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    for (on, name) in [(true, "Fixed"), (false, "Original")] {
-                        let b = egui::Button::new(bold(name, 15.0)).fill(if now == on { RED } else { FIELD }).min_size(Vec2::new(86.0, 34.0));
-                        if ui.add(b).clicked() && now != on {
-                            set.begin_set_parameter(&self.settings.repaired);
-                            set.set_parameter(&self.settings.repaired, on);
-                            set.end_set_parameter(&self.settings.repaired);
-                        }
-                    }
+                    fixed_or_original(ui, host, &self.settings);
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.add_space(12.0);
                     ui.label("Timing fix");
@@ -141,7 +148,8 @@ impl FixPage {
                     let mut gone = None;
                     for part in &mut song.parts {
                         let by_hand = ["You’ve changed this one by hand, so it plays your version. See Edit.".to_string()];
-                        let told = if part.edit.as_ref().is_some_and(|e| e.on) { &by_hand } else { says.iter().find(|s| s.0 == part.channel).map(|s| s.1.as_slice()).unwrap_or_default() };
+                        let written = ["Written to go with your track. See Accompany.".to_string()];
+                        let told = if part.recipe.is_some() { &written } else if part.edit.as_ref().is_some_and(|e| e.on) { &by_hand } else { says.iter().find(|s| s.0 == part.channel).map(|s| s.1.as_slice()).unwrap_or_default() };
                         if self.part(ui, part, &instruments, told) {
                             gone = Some(part.channel);
                         }

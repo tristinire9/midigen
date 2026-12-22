@@ -1,4 +1,5 @@
 //! What Midigen has heard, and what the user has said about it. Saved inside the DAW's song.
+use crate::accompany::Recipe;
 use crate::edit::Edit;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,11 +43,14 @@ pub struct Part {
     /// The user's own version. Hearing the track again, or repairing it, leaves this alone.
     #[serde(default)]
     pub edit: Option<Edit>,
+    /// How it was written, if it was made on the Accompany page. Its music is in `edit`.
+    #[serde(default)]
+    pub recipe: Option<Recipe>,
 }
 
 impl Part {
     pub fn new(channel: u8) -> Self {
-        Self { channel, name: format!("Channel {channel}"), inst: String::new(), pedal: true, fades: 1.0, early: 0, notes: vec![], cc: vec![], edit: None }
+        Self { channel, name: format!("Channel {channel}"), inst: String::new(), pedal: true, fades: 1.0, early: 0, notes: vec![], cc: vec![], edit: None, recipe: None }
     }
 }
 
@@ -79,6 +83,12 @@ pub struct Song {
     pub pedal_in: u8,
     pub pedal_out: u8,
     pub fade_cc: u8,
+    /// The channel new parts are written to go with, or 0 for everything
+    #[serde(default)]
+    pub template: u8,
+    /// Its chords, where the user has put them right
+    #[serde(default)]
+    pub chords: String,
     /// Differs after every change, and after a saved song is opened
     #[serde(skip, default = "fresh")]
     pub rev: u64,
@@ -89,7 +99,7 @@ pub struct Song {
 
 impl Default for Song {
     fn default() -> Self {
-        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, rev: fresh(), hand: fresh() }
+        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, template: 0, chords: String::new(), rev: fresh(), hand: fresh() }
     }
 }
 
@@ -119,6 +129,8 @@ impl Song {
         self.parts.clear();
         self.tempos.clear();
         self.heard.clear();
+        self.template = 0;
+        self.chords.clear();
         self.touch();
     }
 

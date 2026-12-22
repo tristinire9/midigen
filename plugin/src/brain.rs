@@ -1,4 +1,5 @@
 //! Runs Midigen's repair engine, the same script as the desktop app, on a thread of its own.
+use crate::accompany::{self, Band, Reading};
 use crate::create::{self, Choices, Made, Sketch};
 use crate::player::{Event, Kind, Score, bit};
 use crate::song::{BEND, Heard, Listener, PRESSURE, Part, Song, Tempo};
@@ -165,6 +166,10 @@ pub struct Shared {
     pub score_waiting: AtomicBool,
     pub spent: ArrayQueue<Arc<Score>>,
     pub amount: AtomicU32,
+    /// Whether the song's parts play as they were, not fixed
+    pub original: AtomicBool,
+    /// Whether the Accompany page has been opened
+    pub accompanying: AtomicBool,
     pub view: Mutex<View>,
     pub done: AtomicU64,
     /// The song's tempo and place in beats, as bits, and its meter. 0 until the host says.
@@ -210,6 +215,10 @@ pub struct View {
     /// What the Create page made last
     pub made: Option<Arc<Made>>,
     pub create_says: String,
+    /// For the Accompany page: its choices, what it heard, and what went wrong or was saved
+    pub band: Option<Arc<Band>>,
+    pub reading: Option<Arc<Reading>>,
+    pub band_says: String,
     /// The parts as repaired, by channel, and as the edit page starts from
     pub fixed: Arc<Vec<(u8, Repaired)>>,
 }
@@ -218,7 +227,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             heard: ArrayQueue::new(1 << 15), blocks: AtomicU32::new(0), score: Mutex::new(None), score_waiting: AtomicBool::new(false),
-            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), taps: ArrayQueue::new(32), open_on: AtomicU32::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
+            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), original: AtomicBool::new(false), accompanying: AtomicBool::new(false), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), taps: ArrayQueue::new(32), open_on: AtomicU32::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
         }
     }
 }
@@ -237,6 +246,8 @@ pub enum Job {
     SaveMade(PathBuf, Option<u32>),
     /// A file for each part, in a folder
     SaveEach(PathBuf),
+    /// The parts written on the Accompany page, as a file
+    SaveWritten(PathBuf),
     Quit,
 }
 
@@ -247,6 +258,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             let mut v = shared.view.lock().unwrap();
             v.instruments = list;
             v.choices = engine.choices().ok().map(Arc::new);
+            v.band = engine.band().ok().map(Arc::new);
             drop(v);
             engine
         }
@@ -256,6 +268,8 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     let mut latest: Vec<Repaired> = vec![];
     let mut done = (0, 0);
     let mut hand = 0;
+    // What the accompaniment was last checked against, and the music the page was told about
+    let (mut followed, mut read) = ((0, 0, 0, false, false), 0);
     let mut fixed = Score::default();
     // What the made music was last made from: the sketch, the tempo, and the tick it starts at
     let mut made_for = (0, 0.0, 0);
@@ -329,6 +343,12 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         if matches!(job, Ok(Job::Fit)) {
             fit(&engine, &now, &finished(&now, &latest), &sketch, &shared);
         }
+        let (as_fixed, show) = (!shared.original.load(Ordering::Relaxed), shared.accompanying.load(Ordering::Relaxed));
+        let key = (now.rev, now.hand, amount, as_fixed, show);
+        if key != followed && latest.len() == now.parts.len() {
+            followed = key;
+            accompany::follow(&engine, &song, &now, &latest, as_fixed, show, &mut read, &shared);
+        }
 
         let s = sketch.lock().unwrap().clone();
         if let Some(tune) = &s.tune {
@@ -364,6 +384,14 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
                     Ok(()) => say(format!("Saved {name}. Drag it onto your tracks.")),
                     Err(e) => say(format!("{name} wasn’t saved: {e}")),
                 }
+            }
+            Ok(Job::SaveWritten(path)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let done = accompany::save(&engine, &now, &latest).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+                shared.view.lock().unwrap().band_says = match done {
+                    Ok(()) => format!("Saved {name}. Drag it in at the start of your song."),
+                    Err(e) => format!("{name} wasn’t saved: {e}"),
+                };
             }
             Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => return,
             _ => {}

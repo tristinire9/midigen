@@ -488,6 +488,40 @@ fn a_part_changed_by_hand_plays_instead_of_its_track() {
     assert!(got.iter().any(|e| matches!(e.2, Midi::Cc(11, v) if v > 120)) && got.iter().any(|e| e.2 == Midi::Cc(64, 127)));
 }
 
+#[test]
+fn writes_a_bass_to_go_with_a_track() {
+    use midigen_plugin::{accompany::Recipe, edit::Edit, song::{Part, Song}};
+    let h = Daw::new();
+    // The piano has been heard already, and the user has just asked for a bass
+    let mut piano = Part { inst: "piano".into(), ..Part::new(1) };
+    for (b, chord) in [[48, 60, 64, 67], [45, 60, 64, 69], [41, 60, 65, 69], [43, 59, 62, 67]].iter().enumerate() {
+        piano.notes.extend((0..4).flat_map(|k| chord.map(|p| [(b as i32 * 4 + k) * 960, 900, p, 75])));
+    }
+    let mut song = Song { parts: vec![piano], heard: vec![(0, 15360)], template: 1, ..Default::default() };
+    song.put(Part { inst: "bass".into(), edit: Some(Edit { on: true, ..Default::default() }), recipe: Some(Recipe::new("bass")), ..Part::new(2) }, BPM);
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        std::thread::sleep(Duration::from_millis(400));
+        h.play(&vec![], 0.0, 0.1, false);
+        let got = h.play(&vec![], 0.0, 16.0, true);
+        if got.iter().any(|e| e.1 == 1 && matches!(e.2, Midi::On(..))) {
+            break got;
+        }
+        assert!(Instant::now() < until, "never written");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    for (b, root) in [0, 9, 5, 7].iter().enumerate() {
+        let first = got.iter().find_map(|e| if let (1, Midi::On(p, _)) = (e.1, e.2) { ((e.0 - b as f64 * 4.0).abs() < 0.2).then_some(p) } else { None });
+        assert_eq!(first.map(|p| p % 12), Some(*root), "bar {}", b + 1);
+    }
+}
+
 /// Studio One's side of a channel: a component handler that also answers questions about it
 #[repr(C)]
 struct Channel {
