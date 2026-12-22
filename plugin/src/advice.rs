@@ -151,7 +151,7 @@ fn master(engine: &Engine, memory: &mut Memory, strip: &Strip, goal: &str) -> Re
     engine.ask("master", json!({ "report": memory.report(strip.id), "goal": goal }).to_string())
 }
 
-fn run(asks: Receiver<Ask>, view: Arc<Mutex<Advice>>, busy: Arc<AtomicBool>) {
+fn run(asks: Receiver<Ask>, view: Arc<Mutex<Advice>>, busy: Arc<AtomicBool>, quit: Arc<AtomicBool>) {
     let engine = match Engine::new() {
         Ok(e) => e,
         Err(e) => return view.lock().unwrap().trouble = format!("Midigen couldn’t start: {e}"),
@@ -160,8 +160,12 @@ fn run(asks: Receiver<Ask>, view: Arc<Mutex<Advice>>, busy: Arc<AtomicBool>) {
         let mut v = view.lock().unwrap();
         (v.roles, v.goals) = (roles, goals);
     }
+    engine.stop_with(quit.clone());
     let mut memory = Memory::default();
     while let Ok(ask) = asks.recv() {
+        if quit.load(Ordering::Relaxed) {
+            return;
+        }
         let trouble = match ask {
             Ask::Mix(tracks) => mix(&engine, &mut memory, &tracks).map(|m| view.lock().unwrap().mix = Some(Arc::new(m))),
             Ask::Master(strip, goal) => master(&engine, &mut memory, &strip, &goal).map(|m| view.lock().unwrap().master = Some(Arc::new(m))),
@@ -176,17 +180,19 @@ pub struct Advisor {
     view: Arc<Mutex<Advice>>,
     busy: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    quit: Arc<AtomicBool>,
 }
 
 impl Default for Advisor {
     fn default() -> Self {
         let (asks, inbox) = crossbeam::channel::unbounded();
         let (view, busy) = (Arc::default(), Arc::new(AtomicBool::new(false)));
+        let quit = Arc::new(AtomicBool::new(false));
         let worker = std::thread::Builder::new().name("midigen advice".into()).stack_size(8 << 20).spawn({
-            let (view, busy) = (Arc::clone(&view), busy.clone());
-            move || run(inbox, view, busy)
+            let (view, busy, quit) = (Arc::clone(&view), busy.clone(), quit.clone());
+            move || run(inbox, view, busy, quit)
         });
-        Self { asks: Some(asks), view, busy, worker: worker.ok() }
+        Self { asks: Some(asks), view, busy, worker: worker.ok(), quit }
     }
 }
 
@@ -205,9 +211,10 @@ impl Advisor {
 
 impl Drop for Advisor {
     fn drop(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
         self.asks = None;
         if let Some(w) = self.worker.take() {
-            let _ = w.join();
+            crate::leave::part(w);
         }
     }
 }

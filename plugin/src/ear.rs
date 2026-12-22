@@ -79,7 +79,7 @@ impl Drop for Ear {
         self.strip.close();
         self.feed.quit.store(true, Ordering::Relaxed);
         if let Some(w) = self.worker.take() {
-            let _ = w.join();
+            crate::leave::part(w);
         }
     }
 }

@@ -489,6 +489,22 @@ fn a_part_changed_by_hand_plays_instead_of_its_track() {
 }
 
 #[test]
+fn closes_at_once_even_while_it_is_working() {
+    use midigen_plugin::song::{Part, Song};
+    let h = Daw::new();
+    let notes = (0..30000).map(|i| [i * 240, 200, 40 + i % 40, 80]).collect();
+    let song = Song { parts: vec![Part { notes, ..Part::new(1) }], heard: vec![(0, 7_200_000)], ..Default::default() };
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    std::thread::sleep(Duration::from_millis(300)); // now it's repairing half an hour of music
+    let from = Instant::now();
+    drop(h);
+    assert!(from.elapsed() < Duration::from_secs(2), "took {:?}", from.elapsed());
+}
+
+#[test]
 fn the_window_can_be_resized() {
     let h = Daw::new();
     unsafe {

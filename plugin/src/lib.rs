@@ -14,6 +14,7 @@ pub mod edit;
 mod editpage;
 mod export;
 mod fixpage;
+mod leave;
 pub mod meter;
 mod mixpage;
 pub mod player;
@@ -92,10 +93,10 @@ impl Default for Midigen {
 
 impl Drop for Midigen {
     fn drop(&mut self) {
-        // The host may unload the plug-in next, so its thread has to be gone
+        self.shared.quit.store(true, Ordering::Relaxed);
         let _ = self.jobs.send(Job::Quit);
         if let Some(w) = self.worker.take() {
-            let _ = w.join();
+            leave::part(w);
         }
     }
 }

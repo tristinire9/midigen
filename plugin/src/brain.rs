@@ -47,6 +47,11 @@ impl Engine {
         Ok(Self { context, _runtime: runtime })
     }
 
+    /// Lets go of whatever is being worked out as soon as `quit` is set
+    pub fn stop_with(&self, quit: Arc<AtomicBool>) {
+        self._runtime.set_interrupt_handler(Some(Box::new(move || quit.load(Ordering::Relaxed))));
+    }
+
     pub(crate) fn ask<T: DeserializeOwned>(&self, what: &str, with: String) -> Result<T, String> {
         let text: String = self.context.with(|c| {
             let run = || -> rquickjs::Result<String> { c.globals().get::<_, Object>("midigen")?.get::<_, Function>(what)?.call((with,)) };
@@ -166,6 +171,8 @@ pub struct Shared {
     pub score_waiting: AtomicBool,
     pub spent: ArrayQueue<Arc<Score>>,
     pub amount: AtomicU32,
+    /// The plug-in is closing, so the worker should drop everything
+    pub quit: Arc<AtomicBool>,
     /// Whether the song's parts play as they were, not fixed
     pub original: AtomicBool,
     /// Whether the Accompany page has been opened
@@ -227,7 +234,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             heard: ArrayQueue::new(1 << 15), blocks: AtomicU32::new(0), score: Mutex::new(None), score_waiting: AtomicBool::new(false),
-            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), original: AtomicBool::new(false), accompanying: AtomicBool::new(false), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), taps: ArrayQueue::new(32), open_on: AtomicU32::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
+            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), quit: Arc::default(), original: AtomicBool::new(false), accompanying: AtomicBool::new(false), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), taps: ArrayQueue::new(32), open_on: AtomicU32::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
         }
     }
 }
@@ -264,6 +271,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         }
         Err(e) => return say(format!("Midigen couldn’t start: {e}")),
     };
+    engine.stop_with(shared.quit.clone());
     let mut listener = Listener::default();
     let mut latest: Vec<Repaired> = vec![];
     let mut done = (0, 0);
@@ -278,6 +286,9 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     let mut seen = (0, Instant::now());
     loop {
         let job = jobs.recv_timeout(Duration::from_millis(80));
+        if shared.quit.load(Ordering::Relaxed) {
+            return;
+        }
         while shared.spent.pop().is_some() {}
         while let Some(e) = shared.heard.pop() {
             if let Some(take) = listener.hear(e) {
@@ -487,6 +498,20 @@ mod tests {
             p.notes.sort_unstable();
         }
         Song { parts, tempos: vec![Tempo::new(0, 100.0)], heard: vec![(0, 15360)], ..Default::default() }
+    }
+
+    #[test]
+    fn work_stops_when_the_plugin_closes() {
+        let e = Engine::new().unwrap();
+        let quit = Arc::new(AtomicBool::new(false));
+        e.stop_with(quit.clone());
+        assert!(e.instruments().is_ok());
+        quit.store(true, Ordering::Relaxed);
+        let notes = (0..20000).map(|i| [i * 240, 200, 40 + i % 40, 80]).collect();
+        let song = Song { parts: vec![Part { notes, ..Part::new(1) }], tempos: vec![crate::song::Tempo::new(0, 120.0)], ..Default::default() };
+        let from = Instant::now();
+        assert!(e.repair(&song, 80).is_err());
+        assert!(from.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
