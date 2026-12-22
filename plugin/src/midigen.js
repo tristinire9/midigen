@@ -1844,6 +1844,94 @@ function describe(r, { count, amount }) {
 
 return { describe };
 })();
+const createModule = (() => {
+// The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
+// 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
+// a channel (0 for the usual one).
+const { parseChord, parseProgression, progressionText, diatonic, keyName } = theoryModule;
+const { FADE_INPUTS } = shapeModule;
+const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
+const { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } = engineModule;
+const { toMidi } = midiModule;
+
+const K = 960 / PPQ;
+const list = (table, more = () => ({})) => Object.entries(table).map(([id, v]) => ({ id, name: v.name, ...more(v, id) }));
+
+const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
+/** Says in words what the pedal settings will send, and warns when they won't work. */
+function pedalNote({ cc, on, off, out }, parts) {
+  const users = parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
+  if (!users) return 'No part has its pedal on. Turn it on under More in Parts.';
+  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
+  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
+  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
+}
+
+/** Everything there is to choose from */
+const createAbout = () => JSON.stringify({
+  moods: list(MOODS),
+  grooves: list(GROOVES, (g) => ({ swing: Math.round(g.swing8 * 100) })),
+  beats: list(BEATS, (b, id) => ({ name: `${b.name}, ${b.meter.join('/')}`, meter: b.meter, bar: barOf(id), unit: unitOf(id) })),
+  instruments: list(INSTRUMENTS, (i, id) => ({ style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: STYLES[s] })) })),
+  starters: list(STARTERS),
+  keys: [{ id: 'auto', name: 'Work it out' }, ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => ({ id: `${tonic}:${mode}`, name: keyName({ tonic, mode }) })))],
+  pedals: PEDAL_INPUTS.map((p) => ({ id: `${p.cc}`, name: `${p.cc}: ${p.name}` })),
+  fades: FADE_INPUTS.map((f) => ({ id: `${f.cc}`, name: `${f.cc}: ${f.name}` })),
+});
+
+const createStart = (id) => JSON.stringify({ ...starterSong(STARTERS[id] ? id : 'lateNight'), fades: { cc: 11, amount: 1 } });
+
+/** Chords that suit the sketch's mood; each take gives the next idea */
+function createSuggest(json) {
+  const { sketch: s, take } = JSON.parse(json);
+  return JSON.stringify(suggest(s.mood, s.key === 'auto' ? null : songKey(s), take, barOf(s.beat)));
+}
+
+/** Reads typed chords. Ones that were early or late stay so. */
+function createRead(json) {
+  const { sketch: s, text } = JSON.parse(json);
+  const { chords, bad } = parseProgression(text, barOf(s.beat), unitOf(s.beat));
+  chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
+  return JSON.stringify({ chords, says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
+}
+
+// The chords go round as many times as asked before anything is played, so no two rounds are the same
+function play(sketch, bpm, repeat = 1) {
+  const r = generate({ ...sketch, bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
+  r.parts.forEach((p, i) => { p.channel = sketch.parts[i].channel || p.channel; });
+  return r;
+}
+
+function createPlay(json) {
+  const { sketch, bpm, repeat } = JSON.parse(json);
+  const r = play(sketch, bpm, repeat);
+  const bar = barOf(sketch.beat);
+  const { pedal, fades } = sketch;
+  return JSON.stringify({
+    key: keyName(r.key), length: (r.length / repeat) * K, whole: r.length * K, meter: r.meter,
+    text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
+    palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
+    chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
+    pedal: pedalNote(pedal, r.parts),
+    parts: r.parts.map((p) => ({
+      id: p.id, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
+      notes: p.notes.map((n) => [n.t * K, n.d * K, n.p, n.v]),
+      cc: [...p.cc].sort((a, b) => a.t - b.t).map((e) => [e.t * K, e.cc, e.v]),
+      feet: p.pedal.map((m) => [m.t * K, +m.down]),
+      // Where each controller goes when the music stops: foot up, and ordinary loudness
+      rests: [...(p.pedal.length && pedal.out === 'cc' ? [[pedal.cc, pedal.off]] : []), ...(p.curve.length ? [[fades.cc, 100]] : [])],
+    })),
+  });
+}
+
+/** The bytes of a MIDI file: every part that isn't muted, or just the one with the id `only` */
+function createSave(json) {
+  const { sketch, bpm, repeat, only } = JSON.parse(json);
+  return JSON.stringify([...toMidi(play(sketch, bpm, repeat), { onlyPart: only ?? undefined })]);
+}
+
+return { pedalNote, createAbout, createStart, createSuggest, createRead, createPlay, createSave };
+})();
 const mixModule = (() => {
 // Turns what the plug-in measured on each track into mixing pointers. Where the numbers come
 // from is in docs/mix.md. Tone is given as third-octave bands, each a share of the track in dB.
@@ -2139,6 +2227,7 @@ const { fixBand, GRIDS } = fixModule;
 const { describe } = reportModule;
 const { songFile } = midiModule;
 const { readMidi, guessInstrument } = readModule;
+const { createAbout, createStart, createSuggest, createRead, createPlay, createSave } = createModule;
 const { mixPointers, mixRoles } = mixModule;
 const { masterSteps, masterGoals } = masterModule;
 
@@ -2200,6 +2289,14 @@ const master = (json) => masterSteps(json);
 const roles = () => mixRoles();
 const goals = () => masterGoals();
 
-return { about, fix, open, save, mix, master, roles, goals };
+// The Create page. The build can't pass exports on, so each is wrapped.
+const choices = () => createAbout();
+const start = (id) => createStart(id);
+const suggest = (json) => createSuggest(json);
+const read = (json) => createRead(json);
+const play = (json) => createPlay(json);
+const saveMade = (json) => createSave(json);
+
+return { about, fix, open, save, mix, master, roles, goals, choices, start, suggest, read, play, saveMade };
 })();
 globalThis.midigen = pluginModule;

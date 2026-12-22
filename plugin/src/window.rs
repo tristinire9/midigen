@@ -1,5 +1,6 @@
 //! The window: a menu, and a page for each thing Midigen does. Mix and Master are only on the
 //! menu inside Studio One.
+use crate::createpage::CreatePage;
 use crate::desk;
 use crate::fixpage::FixPage;
 use crate::mixpage::MixPages;
@@ -25,16 +26,17 @@ pub const GREEN: Color32 = Color32::from_rgb(0x7f, 0xd6, 0x9b);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Menu,
+    Create,
     Fix,
     Mix,
     Master,
 }
 
-/// The pages a window offers. Midigen itself can fix MIDI; Midigen Mix only hears sound.
-pub fn pages(fixes: bool, studio_one: bool) -> Vec<Page> {
+/// The pages a window offers. Midigen itself works with MIDI; Midigen Mix only hears sound.
+pub fn pages(midi: bool, studio_one: bool) -> Vec<Page> {
     let mut list = vec![];
-    if fixes {
-        list.push(Page::Fix);
+    if midi {
+        list.extend([Page::Create, Page::Fix]);
     }
     if studio_one {
         list.extend([Page::Mix, Page::Master]);
@@ -43,14 +45,14 @@ pub fn pages(fixes: bool, studio_one: bool) -> Vec<Page> {
 }
 
 pub struct Window {
-    fix: Option<FixPage>,
+    midi: Option<(CreatePage, FixPage)>,
     mix: MixPages,
     page: Page,
 }
 
 impl Window {
-    pub fn new(fix: Option<FixPage>) -> Self {
-        Self { fix, mix: MixPages::default(), page: Page::Menu }
+    pub fn new(midi: Option<(CreatePage, FixPage)>) -> Self {
+        Self { midi, mix: MixPages::default(), page: Page::Menu }
     }
 }
 
@@ -130,42 +132,42 @@ fn menu(ui: &mut egui::Ui, list: &[Page]) -> Option<Page> {
         });
         return None;
     }
-    ui.add_space(70.0);
+    ui.add_space(if list.len() > 3 { 28.0 } else { 70.0 });
     ui.vertical_centered(|ui| ui.label(bold("What would you like to do?", 26.0)));
     ui.add_space(20.0);
     let gap = 14.0;
-    let wide = ((ui.available_width() - gap * 2.0) / 3.0).floor();
-    let spare = ui.available_width() - wide * list.len() as f32 - gap * (list.len() - 1) as f32;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        if spare > gap {
-            ui.add_space(spare / 2.0);
-        }
-        for page in list {
-            let (name, about) = match page {
+    let wide = 300.0;
+    ui.spacing_mut().item_spacing = Vec2::splat(gap);
+    for row in list.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - wide * 2.0 - gap) / 2.0);
+            for page in row {
+                let (name, about) = match page {
+                Page::Create => ("Create", "Chords into parts that sound played, with pedal and swells, in time with your song."),
                 Page::Fix => ("Fix MIDI", "Tidy the timing, pedal and fades of your MIDI tracks together."),
                 Page::Mix => ("Mix", "Pointers for the tracks you’ve selected: level, EQ, compression and stereo."),
                 _ => ("Master", "The steps of a master, checked against your song and ticked off as you go."),
             };
-            if card(ui, Vec2::new(wide, 170.0), name, about) {
+            if card(ui, Vec2::new(wide, 130.0), name, about) {
                 chosen = Some(*page);
             }
-        }
-    });
+            }
+        });
+    }
     chosen
 }
 
 impl NiceEguiApp for Window {
     fn build(&mut self, ctx: egui::Context, host: GuiContext, _: &mut Frame) -> Result<(), HandlerError> {
         style(&ctx);
-        if let Some(fix) = &mut self.fix {
+        if let Some((_, fix)) = &mut self.midi {
             fix.host = Some(host);
         }
         Ok(())
     }
 
     fn editor_closed(&mut self) {
-        if let Some(fix) = &mut self.fix {
+        if let Some((_, fix)) = &mut self.midi {
             fix.host = None;
         }
         self.mix.rest();
@@ -173,13 +175,13 @@ impl NiceEguiApp for Window {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
-        let list = pages(self.fix.is_some(), desk::here());
+        let list = pages(self.midi.is_some(), desk::here());
         // With one thing to do, there's nothing to choose
         if let [only] = list[..] {
             self.page = only;
         }
         let many = list.len() > 1;
-        if self.page == Page::Fix && let Some(fix) = &mut self.fix {
+        if self.page == Page::Fix && let Some((_, fix)) = &mut self.midi {
             if fix.ui(ui, many) {
                 self.page = Page::Menu;
             }
@@ -188,6 +190,11 @@ impl NiceEguiApp for Window {
         egui::Frame::new().fill(BACK).inner_margin(Margin::symmetric(20, 14)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             match self.page {
+                Page::Create => {
+                    if self.midi.as_mut().is_none_or(|m| m.0.ui(ui)) {
+                        self.page = Page::Menu;
+                    }
+                }
                 Page::Mix | Page::Master => {
                     if self.mix.ui(ui, self.page == Page::Master) {
                         self.mix.rest();
@@ -210,8 +217,8 @@ mod tests {
 
     #[test]
     fn mix_and_master_only_show_in_studio_one() {
-        assert_eq!(pages(true, true), [Page::Fix, Page::Mix, Page::Master]);
-        assert_eq!(pages(true, false), [Page::Fix]);
+        assert_eq!(pages(true, true), [Page::Create, Page::Fix, Page::Mix, Page::Master]);
+        assert_eq!(pages(true, false), [Page::Create, Page::Fix]);
         assert_eq!(pages(false, true), [Page::Mix, Page::Master]);
         assert!(pages(false, false).is_empty());
     }

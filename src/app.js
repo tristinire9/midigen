@@ -5,6 +5,7 @@ import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, ST
 import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from './engine.js';
 import { toMidi } from './midi.js';
 import { zip } from './zip.js';
+import { pedalNote } from './create.js';
 import { makePlayer } from './audio.js';
 import { $, esc, options, named, within, on, html, fileName, save } from './ui.js';
 import { fixPage } from './fixpage.js';
@@ -75,7 +76,7 @@ function draw({ parts = true, text = true } = {}) {
   $('smooth').checked = song.pedal.smooth;
   $('ccPick').value = PEDAL_INPUTS.some((p) => p.cc === song.pedal.cc) ? song.pedal.cc : '';
   for (const id of ['cc', 'ccPick', 'on', 'off', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
-  $('ccMsg').textContent = pedalNote();
+  $('ccMsg').textContent = pedalNote(song.pedal, result.parts);
 
   if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
   drawEditor(unit);
@@ -88,16 +89,6 @@ function draw({ parts = true, text = true } = {}) {
   drawStage(unit);
   if (parts) drawParts();
   try { localStorage.setItem(STORE, JSON.stringify(song)); } catch { /* private window: nothing kept */ }
-}
-
-const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
-function pedalNote() {
-  const { cc, on, off, out } = song.pedal;
-  const users = result.parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
-  if (!users) return 'No part has its pedal on. Turn it on under More in Parts.';
-  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
-  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
-  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
 }
 
 function drawEditor(unit) {

@@ -6,6 +6,7 @@ import { fixBand, GRIDS } from './fix.js';
 import { describe } from './report.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
+import { createAbout, createStart, createSuggest, createRead, createPlay, createSave } from './create.js';
 import { mixPointers, mixRoles } from './mix.js';
 import { masterSteps, masterGoals } from './master.js';
 
@@ -66,3 +67,11 @@ export const mix = (json) => mixPointers(json);
 export const master = (json) => masterSteps(json);
 export const roles = () => mixRoles();
 export const goals = () => masterGoals();
+
+// The Create page. The build can't pass exports on, so each is wrapped.
+export const choices = () => createAbout();
+export const start = (id) => createStart(id);
+export const suggest = (json) => createSuggest(json);
+export const read = (json) => createRead(json);
+export const play = (json) => createPlay(json);
+export const saveMade = (json) => createSave(json);

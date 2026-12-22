@@ -1,8 +1,11 @@
 //! Midigen as a VST3 instrument. It makes no sound: it hears the MIDI parts sent to it,
-//! repairs them in the light of each other, and sends them on to the instruments.
+//! repairs them in the light of each other, and sends them on to the instruments. It also makes
+//! parts of its own from chords, and plays them in time with the song.
 //! Midigen Mix, in the same file, listens to the sound of each track: see `ear.rs`.
 pub mod advice;
 pub mod brain;
+pub mod create;
+mod createpage;
 pub mod desk;
 pub mod ear;
 mod export;
@@ -14,6 +17,8 @@ pub mod song;
 pub mod window;
 
 use brain::{Job, Shared};
+use create::Sketch;
+use createpage::CreatePage;
 use crossbeam::channel::Sender;
 use fixpage::FixPage;
 use nice_plug::context::process::SendEventError;
@@ -34,6 +39,8 @@ pub struct Settings {
     pub amount: IntParam,
     #[persist = "song"]
     pub song: Arc<Mutex<Song>>,
+    #[persist = "sketch"]
+    pub sketch: Arc<Mutex<Sketch>>,
 }
 
 pub struct Midigen {
@@ -51,16 +58,18 @@ pub struct Midigen {
 impl Default for Midigen {
     fn default() -> Self {
         let song = Arc::new(Mutex::new(Song::default()));
+        let sketch = Arc::new(Mutex::new(Sketch::default()));
         let settings = Arc::new(Settings {
             repaired: BoolParam::new("Play", true).with_value_to_string(Arc::new(|on| if on { "Fixed" } else { "Original" }.into())),
             amount: IntParam::new("Timing fix", 80, IntRange::Linear { min: 0, max: 100 }).with_unit("%"),
             song: song.clone(),
+            sketch: sketch.clone(),
         });
         let shared = Arc::new(Shared::default());
         let (jobs, inbox) = crossbeam::channel::unbounded();
         let worker = std::thread::Builder::new().name("midigen".into()).stack_size(8 << 20).spawn({
             let shared = shared.clone();
-            move || brain::run(inbox, song, shared)
+            move || brain::run(inbox, song, sketch, shared)
         });
         Self {
             settings, shared, player: Player::default(), incoming: Vec::with_capacity(2048), outgoing: Vec::with_capacity(8192), late: Vec::with_capacity(8192),
@@ -132,7 +141,10 @@ impl Plugin for Midigen {
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
             RepaintNotifier::new(),
             EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
-            window::Window::new(Some(FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()))),
+            window::Window::new(Some((
+                CreatePage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
+                FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
+            ))),
         )
     }
 
@@ -166,6 +178,13 @@ impl Plugin for Midigen {
             playing: t.playing, beat: t.pos_beats(), bpm: t.tempo.unwrap_or(120.0),
             meter: (t.time_sig_numerator.unwrap_or(4), t.time_sig_denominator.unwrap_or(4)), rate: self.rate, samples: buffer.samples() as u32,
         };
+        if let Some(bpm) = t.tempo {
+            shared.bpm.store(bpm.to_bits(), Ordering::Relaxed);
+        }
+        if let Some(beat) = clock.beat {
+            shared.beat.store(beat.to_bits(), Ordering::Relaxed);
+        }
+        shared.meter.store((clock.meter.0.clamp(1, 255) as u32) << 8 | clock.meter.1.clamp(1, 255) as u32, Ordering::Relaxed);
         player.block(clock, settings.repaired.value(), incoming, outgoing, &mut |h| {
             let _ = shared.heard.push(h);
         });

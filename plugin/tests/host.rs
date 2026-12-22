@@ -420,6 +420,40 @@ fn hears_a_band_then_plays_it_back_tighter() {
     assert_eq!(notes(&again), notes(&song));
 }
 
+#[test]
+fn plays_a_sketch_from_the_create_page() {
+    use midigen_plugin::{brain::Engine, create::Sketch};
+    let h = Daw::new();
+    let e = Engine::new().unwrap();
+    let mut tune = e.start("lateNight").unwrap();
+    tune.chords.truncate(4);
+    let made = e.make(&tune, BPM, 1).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("sketch").is_some()).expect("the sketch is saved");
+    fields["sketch"] = serde_json::to_string(&Sketch { tune: Some(tune), bar: 2, ..Default::default() }).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    // It learns the song's tempo, then makes the music on its own thread
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        h.play(&vec![], 0.0, 0.1, false);
+        std::thread::sleep(Duration::from_millis(400));
+        let got = h.play(&vec![], 0.0, 21.0, true);
+        if !got.is_empty() {
+            break got;
+        }
+        assert!(Instant::now() < until, "never played");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    let ons: Vec<_> = got.iter().filter(|e| matches!(e.2, Midi::On(..))).collect();
+    assert_eq!(ons.len(), made.parts.iter().map(|p| p.notes.len()).sum::<usize>());
+    assert!(ons[0].0 >= 3.99, "it waits for bar 2");
+    assert_eq!(ons.iter().map(|e| e.1).collect::<std::collections::BTreeSet<_>>(), [0, 1, 2].into());
+    assert!(got.iter().filter(|e| e.1 == 0 && matches!(e.2, Midi::Cc(64, 127))).count() >= 4, "the piano is pedalled");
+    assert!(got.iter().filter(|e| e.1 == 2 && matches!(e.2, Midi::Cc(11, _))).count() > 20, "the pad swells");
+}
+
 /// Studio One's side of a channel: a component handler that also answers questions about it
 #[repr(C)]
 struct Channel {

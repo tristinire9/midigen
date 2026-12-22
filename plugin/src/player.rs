@@ -26,6 +26,9 @@ pub struct Score {
     /// Outside these ticks nothing has been heard, so the song itself passes through
     pub heard: Vec<(i32, i32)>,
     pub channels: u32,
+    /// The stretch where parts made on the Create page play, and their channels. They play
+    /// whether the rest is fixed or original.
+    pub made: Option<(i32, i32, u32)>,
     /// Controllers this score moves, and where each rests
     pub controls: Vec<(u8, i32, i32)>,
 }
@@ -38,9 +41,14 @@ impl Score {
             Kind::On { .. } => 2,
         }
     }
-    fn covers(&self, channel: u8, beat: f64) -> bool {
+    /// Whether the score speaks for this channel now, instead of the song
+    fn covers(&self, channel: u8, beat: f64, repaired: bool) -> bool {
         let t = beat * PPQ;
-        self.channels & bit(channel) != 0 && self.heard.iter().any(|h| t >= h.0 as f64 && t < h.1 as f64)
+        self.is_made(channel) && self.made.is_some_and(|m| t >= m.0 as f64 && t < m.1 as f64)
+            || repaired && self.channels & bit(channel) != 0 && self.heard.iter().any(|h| t >= h.0 as f64 && t < h.1 as f64)
+    }
+    fn is_made(&self, channel: u8) -> bool {
+        self.made.is_some_and(|m| m.2 & bit(channel) != 0)
     }
 }
 
@@ -94,14 +102,18 @@ impl Player {
 
     /// Lets go of every key and pedal Midigen is holding
     pub fn hush(&mut self, out: &mut Vec<Event>) {
+        self.hush_some(out, |_| true);
+    }
+
+    fn hush_some(&mut self, out: &mut Vec<Event>, which: impl Fn(u8) -> bool) {
         for k in 0..KEYS {
-            if self.ours[k] {
+            if self.ours[k] && which((k / 128 + 1) as u8) {
                 self.ours[k] = false;
                 out.push(Event { at: 0, channel: (k / 128 + 1) as u8, kind: Kind::Off { pitch: (k % 128) as u8 } });
             }
         }
         if let Some(s) = &self.score {
-            for &(channel, number, value) in &s.controls {
+            for &(channel, number, value) in s.controls.iter().filter(|c| which(c.0)) {
                 out.push(Event { at: 0, channel, kind: Kind::Control { number, value } });
             }
         }
@@ -119,7 +131,8 @@ impl Player {
         let from = out.len();
         if repaired != self.repaired {
             if self.repaired {
-                self.hush(out);
+                let made = self.score.as_ref().and_then(|s| s.made).map_or(0, |m| m.2);
+                self.hush_some(out, |c| made & bit(c) == 0);
             }
             self.repaired = repaired;
             self.next = usize::MAX;
@@ -152,19 +165,19 @@ impl Player {
                 Kind::Off { pitch } => Heard::Off { beat: at, channel: e.channel, pitch },
                 Kind::Control { number, value } => Heard::Control { beat: at, channel: e.channel, number, value },
             });
-            let ours = repaired && self.score.as_ref().is_some_and(|s| s.covers(e.channel, at));
+            let ours = self.score.as_ref().is_some_and(|s| s.covers(e.channel, at, repaired));
             // A key that was passed on still has to be let go
             if !ours || matches!(e.kind, Kind::Off { pitch } if self.through[key(e.channel, pitch)]) {
                 self.pass(*e, out);
             }
         }
 
-        if repaired && let Some(score) = self.score.take() {
+        if (repaired || self.score.as_ref().is_some_and(|s| s.made.is_some())) && let Some(score) = self.score.take() {
             if self.next == usize::MAX {
                 // Joining part way: set pedals and fades to where they'd be by now
                 let t = (beat * PPQ).ceil().max(0.0) as u32;
                 self.next = score.events.partition_point(|e| e.at < t);
-                for &(channel, number, _) in &score.controls {
+                for &(channel, number, _) in score.controls.iter().filter(|c| repaired || score.is_made(c.0)) {
                     let same = |e: &&Event| e.channel == channel && matches!(e.kind, Kind::Control { number: n, .. } if n == number);
                     if let Some(e) = score.events[..self.next].iter().rev().find(same) {
                         out.push(Event { at: 0, ..*e });
@@ -177,6 +190,9 @@ impl Player {
                     break;
                 }
                 self.next += 1;
+                if !repaired && !score.is_made(e.channel) {
+                    continue;
+                }
                 let offset = (((at - beat) / per_sample).max(0.0) as u32).min(clock.samples.saturating_sub(1));
                 match e.kind {
                     Kind::On { pitch, .. } => self.ours[key(e.channel, pitch)] = true,
@@ -218,7 +234,7 @@ mod tests {
             events.push(Event { at, channel: 1, kind: Kind::Control { number: 64, value } });
         }
         events.sort_by_key(|e| (e.at, Score::rank(&e.kind)));
-        Arc::new(Score { events, heard: vec![(0, 1920)], channels: 3, controls: vec![(1, 64, 0)] })
+        Arc::new(Score { events, heard: vec![(0, 1920)], channels: 3, controls: vec![(1, 64, 0)], made: None })
     }
     struct Rig {
         p: Player,
@@ -320,6 +336,40 @@ mod tests {
         r.run(Some(0.7), 5, false, &note(1, 60, 0, 400));
         r.run(None, 1, false, &[]);
         r.silent();
+    }
+
+    #[test]
+    fn made_parts_play_beside_the_original_and_only_in_their_stretch() {
+        let mut s = Arc::into_inner(score()).unwrap();
+        for e in note(4, 70, 960, 1400) {
+            s.events.push(e);
+        }
+        s.events.sort_by_key(|e| (e.at, Score::rank(&e.kind)));
+        s.made = Some((960, 1920, bit(4)));
+        let s = Arc::new(s);
+        let ons = |r: &Rig, channel: u8| r.out.iter().filter(|(_, e)| e.channel == channel && matches!(e.kind, Kind::On { .. })).count();
+        let mut r = Rig::new();
+        r.p.load(s.clone(), &mut vec![]);
+        r.run(Some(0.0), 101, false, &[]);
+        assert_eq!((ons(&r, 1), ons(&r, 2), ons(&r, 4)), (0, 0, 1), "original: only what was made");
+        r.run(None, 1, false, &[]);
+        r.silent();
+        // Switching in the middle of a made note doesn't cut it
+        let mut r = Rig::new();
+        r.p.load(s.clone(), &mut vec![]);
+        r.run(Some(0.0), 60, true, &[]);
+        r.run(Some(1.2), 41, false, &[]);
+        let off = r.out.iter().find(|(_, e)| e.channel == 4 && matches!(e.kind, Kind::Off { .. })).unwrap().0;
+        assert!(off.abs_diff(35000) < 2, "{off}");
+        r.run(None, 1, false, &[]);
+        r.silent();
+        // The song's own notes on that channel pass before the stretch, and not inside it
+        for (beat, passes) in [(0.2, true), (1.6, false)] {
+            let mut r = Rig::new();
+            r.p.load(s.clone(), &mut vec![]);
+            r.run(Some(beat), 1, true, &note(4, 72, 0, 100));
+            assert_eq!(ons(&r, 4) == 1, passes, "beat {beat}");
+        }
     }
 
     #[test]

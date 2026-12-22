@@ -1,6 +1,6 @@
 # Midigen
 
-A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time. Inside Studio One it also gives mixing pointers and guides you through a master.
+A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Write chords and get MIDI parts that sound played, or take MIDI you already have and fix its timing, sustain pedal and fades, several instruments at a time. The plug-in does all of that inside your song. In Studio One it also gives mixing pointers and guides you through a master.
 
 ## Get it
 
@@ -41,7 +41,7 @@ Everything else in the file is kept as it was. Compare **Fixed** with **Original
 
 `Midigen.vst3` holds two plug-ins:
 
-- **Midigen**, an instrument, runs the same repair inside your song. It makes no sound: MIDI tracks go in, and the fixed parts come out to your instruments.
+- **Midigen**, an instrument, has Create and Fix MIDI. It makes no sound of its own: it plays MIDI out to your instruments.
 - **Midigen Mix**, an effect, goes on tracks and on the main output. It leaves the sound alone and listens, for the Mix and Master pages.
 
 Either window has the menu. Mix and Master are only there in Studio One (called Fender Studio Pro since 2026), because they rely on what it tells plug-ins about each channel.
@@ -60,9 +60,22 @@ From **Actions › Desktop app › latest run › Artifacts**, download `Midigen
 
 It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/Midigen.vst3` in Terminal. Then restart Studio One.
 
+### Create parts in your song
+
+1. Drag **Midigen** in from Instruments, open it and choose **Create**.
+2. Write or pick chords, then set the mood, groove and beat. Everything on the app's Create page is here: each instrument's own playing styles, sustain pedal, swells, swing, key and richer chords.
+3. For each part, add an instrument track with the sound you want, set its input to **Midigen** on that part's channel (shown beside it), and turn on its monitor button.
+4. Press play. The parts follow your song's tempo.
+
+Under **In your song**, choose the bar it starts at and how many times it goes round. Each time round is played a little differently. If your song isn't in the beat's time signature, it tells you.
+
+To keep the result, record onto those tracks and untick **Play in the song**. Or use **Save MIDI**, which includes the pedal and swells, and drag the file in.
+
+Made parts take over their channels, so give parts you're fixing other channels.
+
 ### Fix several instruments at once
 
-1. Drag **Midigen** in from Instruments.
+1. Drag **Midigen** in from Instruments, open it and choose **Fix MIDI**.
 2. On each MIDI track you want fixed, set the output to **Midigen** and give it a channel of its own: 1 for piano, 2 for bass, 10 for drums, and so on.
 3. Play the song through once. Midigen lists each part with its guess at the instrument. Correct any that are wrong.
 4. For each part, add an instrument track with the sound you want, set its input to **Midigen** on the same channel, and turn on its monitor button.
@@ -124,8 +137,9 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/fix.js` | `fixBand(players, opts)`: repairs parts together |
 | `src/shape.js` | Fades, slurs, breaths and strums |
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
+| `src/create.js` | The Create page, as the plug-in asks for it |
 | `src/mix.js`, `src/master.js` | Mixing pointers and the steps of a master |
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/fixpage.js` | The two pages |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `fixpage.rs` and `mixpage.rs` the pages. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |

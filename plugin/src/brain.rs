@@ -1,4 +1,5 @@
 //! Runs Midigen's repair engine, the same script as the desktop app, on a thread of its own.
+use crate::create::{self, Choices, Made, Sketch};
 use crate::player::{Event, Kind, Score, bit};
 use crate::song::{BEND, Heard, Listener, PRESSURE, Part, Song, Tempo};
 use crossbeam::channel::{Receiver, RecvTimeoutError};
@@ -156,6 +157,28 @@ pub struct Shared {
     pub amount: AtomicU32,
     pub view: Mutex<View>,
     pub done: AtomicU64,
+    /// The song's tempo and place in beats, as bits, and its meter. 0 until the host says.
+    pub bpm: AtomicU64,
+    pub beat: AtomicU64,
+    pub meter: AtomicU32,
+}
+
+impl Shared {
+    /// The song's tempo, if the host has said
+    pub fn bpm(&self) -> Option<f64> {
+        Some(f64::from_bits(self.bpm.load(Ordering::Relaxed))).filter(|b| *b > 0.0)
+    }
+    pub fn meter(&self) -> (i32, i32) {
+        match self.meter.load(Ordering::Relaxed) {
+            0 => (4, 4),
+            m => ((m >> 8) as i32, (m & 255) as i32),
+        }
+    }
+    /// Ticks in a bar of the song
+    pub fn bar(&self) -> i32 {
+        let (n, d) = self.meter();
+        3840 * n / d.max(1)
+    }
 }
 
 #[derive(Default)]
@@ -165,13 +188,17 @@ pub struct View {
     pub says: Vec<(u8, Vec<String>)>,
     pub message: String,
     pub listening: bool,
+    pub choices: Option<Arc<Choices>>,
+    /// What the Create page made last
+    pub made: Option<Arc<Made>>,
+    pub create_says: String,
 }
 
 impl Default for Shared {
     fn default() -> Self {
         Self {
             heard: ArrayQueue::new(1 << 15), blocks: AtomicU32::new(0), score: Mutex::new(None), score_waiting: AtomicBool::new(false),
-            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), view: Mutex::default(), done: AtomicU64::new(0),
+            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
         }
     }
 }
@@ -179,14 +206,26 @@ impl Default for Shared {
 pub enum Job {
     Open(PathBuf),
     Save(PathBuf),
+    /// Start the sketch over from one of the ready ones
+    Start(String),
+    Suggest(u32),
+    /// Chords, as typed
+    Read(String),
+    /// The made music as a file: all of it, or one part
+    SaveMade(PathBuf, Option<u32>),
+    /// A file for each part, in a folder
+    SaveEach(PathBuf),
     Quit,
 }
 
-pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, shared: Arc<Shared>) {
+pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch>>, shared: Arc<Shared>) {
     let say = |text: String| shared.view.lock().unwrap().message = text;
     let engine = match Engine::new().and_then(|e| Ok((e.instruments()?, e))) {
         Ok((list, engine)) => {
-            shared.view.lock().unwrap().instruments = list;
+            let mut v = shared.view.lock().unwrap();
+            v.instruments = list;
+            v.choices = engine.choices().ok().map(Arc::new);
+            drop(v);
             engine
         }
         Err(e) => return say(format!("Midigen couldn’t start: {e}")),
@@ -194,6 +233,10 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, shared: Arc<Shared>) {
     let mut listener = Listener::default();
     let mut latest: Vec<Repaired> = vec![];
     let mut done = (0, 0);
+    let mut fixed = Score::default();
+    // What the made music was last made from: the sketch, the tempo, and the tick it starts at
+    let mut made_for = (0, 0.0, 0);
+    let mut made: Option<Arc<Made>> = None;
     let mut seen = (0, Instant::now());
     loop {
         let job = jobs.recv_timeout(Duration::from_millis(80));
@@ -223,6 +266,9 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, shared: Arc<Shared>) {
             }
         }
 
+        create_job(&engine, &job, &sketch, &shared);
+        let mut fresh = false;
+
         let amount = shared.amount.load(Ordering::Relaxed);
         let now = song.lock().unwrap().clone();
         if (now.rev, amount) != done {
@@ -240,13 +286,38 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, shared: Arc<Shared>) {
                         }
                     }
                     shared.view.lock().unwrap().says = now.parts.iter().zip(&list).map(|(p, r)| (p.channel, r.says.clone())).collect();
-                    *shared.score.lock().unwrap() = Some(Arc::new(score(&now, &list)));
-                    shared.score_waiting.store(true, Ordering::Release);
+                    fixed = score(&now, &list);
+                    fresh = true;
                     latest = list;
                 }
                 Err(e) => say(format!("That couldn’t be repaired: {e}")),
             }
             shared.done.store(now.rev, Ordering::Release);
+        }
+
+        let s = sketch.lock().unwrap().clone();
+        if let Some(tune) = &s.tune {
+            // A tempo that changes on the way would have it made again and again, so it waits for a stop
+            let (bpm, from) = if listener.listening() && made_for.1 > 0.0 { (made_for.1, made_for.2) } else { (shared.bpm().unwrap_or(tune.bpm), (s.bar - 1).max(0) * shared.bar()) };
+            // Starting elsewhere needs nothing new, unless the sketch changed too
+            let from = if s.rev != made_for.0 { (s.bar - 1).max(0) * shared.bar() } else { from };
+            if (s.rev, bpm) != (made_for.0, made_for.1) {
+                match engine.make(tune, bpm, s.repeat.clamp(1, 64)) {
+                    Ok(m) => made = Some(Arc::new(m)),
+                    Err(e) => shared.view.lock().unwrap().create_says = format!("That couldn’t be made: {e}"),
+                }
+                shared.view.lock().unwrap().made = made.clone();
+            }
+            fresh |= (s.rev, bpm, from) != made_for;
+            made_for = (s.rev, bpm, from);
+        }
+        if fresh {
+            let mut all = Score { events: fixed.events.clone(), heard: fixed.heard.clone(), channels: fixed.channels, controls: fixed.controls.clone(), made: None };
+            if let Some(m) = made.as_ref().filter(|_| s.plays) {
+                create::add(&mut all, m, made_for.2);
+            }
+            *shared.score.lock().unwrap() = Some(Arc::new(all));
+            shared.score_waiting.store(true, Ordering::Release);
         }
 
         match job {
@@ -261,6 +332,56 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, shared: Arc<Shared>) {
             _ => {}
         }
     }
+}
+
+/// Does what the Create page asked for
+fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, shared: &Shared) {
+    let now = sketch.lock().unwrap().clone();
+    let bpm = |s: &Sketch| shared.bpm().unwrap_or(s.tune.as_ref().map_or(120.0, |t| t.bpm));
+    // Only what was asked for is changed, in case the user has moved on
+    let change = |with: &dyn Fn(&mut create::Tune)| {
+        let mut s = sketch.lock().unwrap();
+        if let Some(t) = &mut s.tune {
+            with(t);
+            s.touch();
+        }
+    };
+    let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let write = |only, path: &PathBuf| {
+        let tune = now.tune.as_ref().ok_or("There’s nothing to save yet")?;
+        engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
+    };
+    let says: Result<String, String> = match (job, &now.tune) {
+        (Ok(Job::Start(id)), _) => engine.start(id).map(|t| {
+            let mut s = sketch.lock().unwrap();
+            s.tune = Some(t);
+            s.touch();
+            String::new()
+        }),
+        (Ok(Job::Suggest(take)), Some(t)) => engine.suggest(t, *take).map(|c| {
+            change(&|t| t.chords = c.clone());
+            String::new()
+        }),
+        (Ok(Job::Read(text)), Some(t)) => engine.read(t, text).map(|r| {
+            if !r.chords.is_empty() {
+                change(&|t| t.chords = r.chords.clone());
+            }
+            r.says
+        }),
+        (Ok(Job::SaveMade(path, only)), _) => write(*only, path).map(|_| format!("Saved {}. Drag it into your song.", name(path))),
+        (Ok(Job::SaveEach(folder)), Some(t)) => (|| {
+            let made = engine.make(t, bpm(&now), 1)?;
+            let live: Vec<_> = made.parts.iter().filter(|p| !p.mute).collect();
+            for (i, p) in live.iter().enumerate() {
+                let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>().trim().replace(' ', "-").to_lowercase();
+                let title = Some(plain(&t.title)).filter(|t| !t.is_empty()).unwrap_or("midigen".into());
+                write(Some(p.id), &folder.join(format!("{title}-{}-{}.mid", i + 1, plain(&p.name))))?;
+            }
+            Ok(format!("Saved {} files in {}. Drag them into your song.", live.len(), name(folder)))
+        })(),
+        _ => return,
+    };
+    shared.view.lock().unwrap().create_says = says.unwrap_or_else(|e| format!("That didn’t work: {e}"));
 }
 
 #[cfg(test)]
@@ -347,7 +468,7 @@ mod tests {
     fn the_worker_hears_repairs_and_hands_over_a_score() {
         let (song, shared) = (Arc::new(Mutex::new(Song::default())), Arc::new(Shared::default()));
         let (tx, rx) = crossbeam::channel::unbounded();
-        let worker = std::thread::spawn({ let (a, b) = (song.clone(), shared.clone()); move || run(rx, a, b) });
+        let worker = std::thread::spawn({ let (a, b) = (song.clone(), shared.clone()); move || run(rx, a, Arc::default(), b) });
         shared.heard.push(Heard::Start { beat: 0.0, bpm: 100.0, meter: (4, 4) }).unwrap();
         for p in band().parts {
             for n in p.notes {
@@ -366,6 +487,41 @@ mod tests {
         };
         assert_eq!(made.channels, 0b1000000111);
         assert_eq!(song.lock().unwrap().parts[1].inst, "bass");
+        tx.send(Job::Quit).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn the_worker_makes_music_and_places_it_in_the_song() {
+        let (sketch, shared) = (Arc::new(Mutex::new(Sketch { bar: 3, ..Default::default() })), Arc::new(Shared::default()));
+        shared.bpm.store(90f64.to_bits(), Ordering::Relaxed);
+        shared.meter.store(3 << 8 | 4, Ordering::Relaxed);
+        let (tx, rx) = crossbeam::channel::unbounded();
+        let worker = std::thread::spawn({ let (a, b) = (sketch.clone(), shared.clone()); move || run(rx, Arc::default(), a, b) });
+        let until = |what: &str, ok: &dyn Fn(&Score) -> bool| {
+            let end = Instant::now() + Duration::from_secs(15);
+            while !shared.score.lock().unwrap().as_ref().is_some_and(|s| ok(s)) {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        tx.send(Job::Start("waltz".into())).unwrap();
+        until("starts at bar 3 of a song in three", &|s| s.made.is_some_and(|m| m.0 == 5760 && m.2 == 0b11));
+        tx.send(Job::Read("Am7 | F".into())).unwrap();
+        until("follows typed chords", &|s| s.made.is_some_and(|m| m.1 - m.0 == 5760));
+        let path = std::env::temp_dir().join(format!("midigen-{}.mid", std::process::id()));
+        tx.send(Job::SaveMade(path.clone(), None)).unwrap();
+        while !shared.view.lock().unwrap().create_says.starts_with("Saved") {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"MThd");
+        std::fs::remove_file(path).unwrap();
+        {
+            let mut s = sketch.lock().unwrap();
+            s.plays = false;
+            s.touch();
+        }
+        until("falls silent when switched off", &|s| s.made.is_none() && s.events.is_empty());
         tx.send(Job::Quit).unwrap();
         worker.join().unwrap();
     }
