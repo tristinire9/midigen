@@ -4,7 +4,7 @@ A small desktop app for Windows, Mac and Linux, and a plug-in for Studio One. Wr
 
 ## Get it
 
-Every change to the app builds fresh installers: on GitHub, open **Actions**, then **Desktop app**, then the latest run, and download your system's file from **Artifacts**.
+Every change to the app builds a fresh Windows installer and plug-in (for Mac and Linux, see [Working on it](#working-on-it)): on GitHub, open **Actions**, then **Desktop app**, then the latest run, and download your system's file from **Artifacts**.
 
 | System | File |
 | --- | --- |
