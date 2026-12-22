@@ -44,7 +44,9 @@ test('parts go to the channel they’re given', () => {
   const s = start('lofi');
   assert.deepEqual(play(s).parts.map((p) => p.channel), [1, 2, 10]);
   s.parts[0].channel = 7;
-  assert.deepEqual(play(s).parts.map((p) => p.channel), [7, 2, 10]);
+  assert.deepEqual(play(s).parts.map((p) => p.channel), [7, 1, 10]);
+  // It keeps off channels the song is using, unless it's told to go there
+  assert.deepEqual(play(s, { used: [1, 2, 7, 10] }).parts.map((p) => p.channel), [7, 3, 4]);
 });
 
 test('the pedal goes where it’s sent', () => {

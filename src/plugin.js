@@ -7,6 +7,7 @@ import { describe } from './report.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
 import { createAbout, createStart, createSuggest, createRead, createPlay, createSave } from './create.js';
+import { fitSketch } from './fit.js';
 import { mixPointers, mixRoles } from './mix.js';
 import { masterSteps, masterGoals } from './master.js';
 
@@ -75,3 +76,4 @@ export const suggest = (json) => createSuggest(json);
 export const read = (json) => createRead(json);
 export const play = (json) => createPlay(json);
 export const saveMade = (json) => createSave(json);
+export const fit = (json) => fitSketch(json);

@@ -2,6 +2,7 @@
 //! menu inside Studio One.
 use crate::createpage::CreatePage;
 use crate::desk;
+use crate::editpage::EditPage;
 use crate::fixpage::FixPage;
 use crate::mixpage::MixPages;
 use egui::{self, Align, Color32, ComboBox, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, TextStyle, UiBuilder, Vec2};
@@ -27,6 +28,7 @@ pub const GREEN: Color32 = Color32::from_rgb(0x7f, 0xd6, 0x9b);
 pub enum Page {
     Menu,
     Create,
+    Edit,
     Fix,
     Mix,
     Master,
@@ -36,7 +38,7 @@ pub enum Page {
 pub fn pages(midi: bool, studio_one: bool) -> Vec<Page> {
     let mut list = vec![];
     if midi {
-        list.extend([Page::Create, Page::Fix]);
+        list.extend([Page::Create, Page::Edit, Page::Fix]);
     }
     if studio_one {
         list.extend([Page::Mix, Page::Master]);
@@ -45,13 +47,13 @@ pub fn pages(midi: bool, studio_one: bool) -> Vec<Page> {
 }
 
 pub struct Window {
-    midi: Option<(CreatePage, FixPage)>,
+    midi: Option<(CreatePage, EditPage, FixPage)>,
     mix: MixPages,
     page: Page,
 }
 
 impl Window {
-    pub fn new(midi: Option<(CreatePage, FixPage)>) -> Self {
+    pub fn new(midi: Option<(CreatePage, EditPage, FixPage)>) -> Self {
         Self { midi, mix: MixPages::default(), page: Page::Menu }
     }
 }
@@ -136,15 +138,17 @@ fn menu(ui: &mut egui::Ui, list: &[Page]) -> Option<Page> {
     ui.vertical_centered(|ui| ui.label(bold("What would you like to do?", 26.0)));
     ui.add_space(20.0);
     let gap = 14.0;
-    let wide = 300.0;
+    let across = if list.len() > 4 { 3 } else { 2 };
+    let wide = if across == 3 { 230.0 } else { 300.0 };
     ui.spacing_mut().item_spacing = Vec2::splat(gap);
-    for row in list.chunks(2) {
+    for row in list.chunks(across) {
         ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - wide * 2.0 - gap) / 2.0);
+            ui.add_space((ui.available_width() - wide * row.len() as f32 - gap * (row.len() - 1) as f32) / 2.0);
             for page in row {
                 let (name, about) = match page {
-                Page::Create => ("Create", "Chords into parts that sound played, with pedal and swells, in time with your song."),
-                Page::Fix => ("Fix MIDI", "Tidy the timing, pedal and fades of your MIDI tracks together."),
+                Page::Create => ("Create", "Chords into parts that sound played, with pedal and swells."),
+                Page::Edit => ("Edit", "Change notes, and draw how they swell, bend and ring."),
+                Page::Fix => ("Fix MIDI", "Tidy the timing, pedal and fades of your MIDI together."),
                 Page::Mix => ("Mix", "Pointers for the tracks you’ve selected: level, EQ, compression and stereo."),
                 _ => ("Master", "The steps of a master, checked against your song and ticked off as you go."),
             };
@@ -160,14 +164,14 @@ fn menu(ui: &mut egui::Ui, list: &[Page]) -> Option<Page> {
 impl NiceEguiApp for Window {
     fn build(&mut self, ctx: egui::Context, host: GuiContext, _: &mut Frame) -> Result<(), HandlerError> {
         style(&ctx);
-        if let Some((_, fix)) = &mut self.midi {
+        if let Some((.., fix)) = &mut self.midi {
             fix.host = Some(host);
         }
         Ok(())
     }
 
     fn editor_closed(&mut self) {
-        if let Some((_, fix)) = &mut self.midi {
+        if let Some((.., fix)) = &mut self.midi {
             fix.host = None;
         }
         self.mix.rest();
@@ -181,7 +185,7 @@ impl NiceEguiApp for Window {
             self.page = only;
         }
         let many = list.len() > 1;
-        if self.page == Page::Fix && let Some((_, fix)) = &mut self.midi {
+        if self.page == Page::Fix && let Some((.., fix)) = &mut self.midi {
             if fix.ui(ui, many) {
                 self.page = Page::Menu;
             }
@@ -191,8 +195,13 @@ impl NiceEguiApp for Window {
             ui.set_min_size(ui.available_size());
             match self.page {
                 Page::Create => {
-                    if self.midi.as_mut().is_none_or(|m| m.0.ui(ui)) {
-                        self.page = Page::Menu;
+                    if let Some(to) = self.midi.as_mut().map_or(Some(Page::Menu), |m| m.0.ui(ui)) {
+                        self.page = to;
+                    }
+                }
+                Page::Edit => {
+                    if let Some(to) = self.midi.as_mut().map_or(Some(Page::Menu), |m| m.1.ui(ui)) {
+                        self.page = to;
                     }
                 }
                 Page::Mix | Page::Master => {
@@ -217,8 +226,8 @@ mod tests {
 
     #[test]
     fn mix_and_master_only_show_in_studio_one() {
-        assert_eq!(pages(true, true), [Page::Create, Page::Fix, Page::Mix, Page::Master]);
-        assert_eq!(pages(true, false), [Page::Create, Page::Fix]);
+        assert_eq!(pages(true, true), [Page::Create, Page::Edit, Page::Fix, Page::Mix, Page::Master]);
+        assert_eq!(pages(true, false), [Page::Create, Page::Edit, Page::Fix]);
         assert_eq!(pages(false, true), [Page::Mix, Page::Master]);
         assert!(pages(false, false).is_empty());
     }

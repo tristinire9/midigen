@@ -427,7 +427,7 @@ fn plays_a_sketch_from_the_create_page() {
     let e = Engine::new().unwrap();
     let mut tune = e.start("lateNight").unwrap();
     tune.chords.truncate(4);
-    let made = e.make(&tune, BPM, 1).unwrap();
+    let made = e.make(&tune, BPM, 1, &[]).unwrap();
     let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
     let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("sketch").is_some()).expect("the sketch is saved");
     fields["sketch"] = serde_json::to_string(&Sketch { tune: Some(tune), bar: 2, ..Default::default() }).unwrap().into();
@@ -452,6 +452,40 @@ fn plays_a_sketch_from_the_create_page() {
     assert_eq!(ons.iter().map(|e| e.1).collect::<std::collections::BTreeSet<_>>(), [0, 1, 2].into());
     assert!(got.iter().filter(|e| e.1 == 0 && matches!(e.2, Midi::Cc(64, 127))).count() >= 4, "the piano is pedalled");
     assert!(got.iter().filter(|e| e.1 == 2 && matches!(e.2, Midi::Cc(11, _))).count() > 20, "the pad swells");
+}
+
+#[test]
+fn a_part_changed_by_hand_plays_instead_of_its_track() {
+    use midigen_plugin::{edit::{Edit, Lane, Shape}, song::{Part, Song}};
+    let h = Daw::new();
+    let mut edit = Edit { notes: vec![[0, 900, 62, 80], [960, 900, 65, 90], [3840, 1900, 69, 100]], cc: vec![], on: true };
+    edit.shape_each(Lane { number: 11, rest: 100, most: 127 }, &[(3840, 5740)], Shape::Arch, 1.0);
+    edit.foot(Lane { number: 64, rest: 0, most: 127 }, 0, 1900, true);
+    let mut song = Song::default();
+    song.put(Part { inst: "strings".into(), edit: Some(edit), ..Part::new(1) }, BPM);
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    h.turn("Play", 0.0); // it plays even while the rest is Original
+    // The track it came from plays too, and mustn't be heard as well
+    let track: Line = vec![(0.0, 0, Midi::On(40, 90)), (2.0, 0, Midi::Off(40))];
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        std::thread::sleep(Duration::from_millis(300));
+        h.play(&vec![], 0.0, 0.1, false);
+        let got = h.play(&track, 0.0, 8.0, true);
+        if got.iter().any(|e| matches!(e.2, Midi::On(62, _))) {
+            break got;
+        }
+        assert!(Instant::now() < until, "never played");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    let ons: Vec<_> = got.iter().filter_map(|e| if let Midi::On(p, v) = e.2 { Some(((e.0 * 100.0).round() / 100.0, p, v)) } else { None }).collect();
+    assert_eq!(ons, [(0.0, 62, 80), (1.0, 65, 90), (4.0, 69, 100)]);
+    assert!(got.iter().any(|e| matches!(e.2, Midi::Cc(11, v) if v > 120)) && got.iter().any(|e| e.2 == Midi::Cc(64, 127)));
 }
 
 /// Studio One's side of a channel: a component handler that also answers questions about it
@@ -658,10 +692,22 @@ fn window() {
             std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
         };
         for (i, at) in std::env::var("CLICKS").unwrap_or_default().split_whitespace().enumerate() {
-            let (a, b) = at.split_once(',').unwrap();
-            click(a.parse().unwrap(), b.parse().unwrap());
+            // "x,y" clicks, "x,y>x,y" drags
+            let point = |p: &str| { let (a, b) = p.split_once(',').unwrap(); (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap()) };
+            if let Some((a, b)) = at.split_once('>') {
+                let ((x, y), (u, v)) = (point(a), point(b));
+                let mut args = vec!["mousemove".to_string(), x.to_string(), y.to_string(), "sleep".into(), "0.2".into(), "mousedown".into(), "1".into()];
+                for k in 1..=12 {
+                    args.extend(["mousemove".into(), (x + (u - x) * k / 12).to_string(), (y + (v - y) * k / 12).to_string(), "sleep".into(), "0.05".into()]);
+                }
+                args.extend(["mouseup".into(), "1".into()]);
+                std::process::Command::new("xdotool").args(&args).status().unwrap();
+            } else {
+                let (x, y) = point(at);
+                click(x, y);
+            }
             std::thread::sleep(Duration::from_millis(200));
-            h.play(&vec![], 0.0, 0.1, false);
+            println!("{at}: {:?}", h.play(&vec![], 0.0, 1.0, false));
             shoot(&format!("{dir}/w{}.png", i + 3));
         }
         view.removed();

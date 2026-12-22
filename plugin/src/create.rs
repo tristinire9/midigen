@@ -50,6 +50,14 @@ pub struct Player {
     pub channel: u8,
 }
 
+/// A sketch fitted to music that's already there
+#[derive(Deserialize)]
+pub struct Fitted {
+    pub tune: Tune,
+    pub bar: i32,
+    pub says: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tune {
     pub title: String,
@@ -197,11 +205,17 @@ impl Engine {
     pub fn read(&self, tune: &Tune, text: &str) -> Result<Typed, String> {
         self.ask("read", json!({ "sketch": tune, "text": text }).to_string())
     }
-    pub fn make(&self, tune: &Tune, bpm: f64, repeat: u32) -> Result<Made, String> {
-        self.ask("play", json!({ "sketch": tune, "bpm": bpm, "repeat": repeat }).to_string())
+    /// `used` are channels to keep off, unless a part was told to go there
+    pub fn make(&self, tune: &Tune, bpm: f64, repeat: u32, used: &[u8]) -> Result<Made, String> {
+        self.ask("play", json!({ "sketch": tune, "bpm": bpm, "repeat": repeat, "used": used }).to_string())
     }
-    pub fn save_made(&self, tune: &Tune, bpm: f64, repeat: u32, only: Option<u32>) -> Result<Vec<u8>, String> {
-        self.ask("saveMade", json!({ "sketch": tune, "bpm": bpm, "repeat": repeat, "only": only }).to_string())
+    /// Parts are [instrument, channel, notes]. Bar is in ticks.
+    pub fn fit(&self, tune: &Tune, parts: &[(String, u8, Vec<[i32; 4]>)], bar: i32, meter: (i32, i32)) -> Result<Fitted, String> {
+        let parts: Vec<_> = parts.iter().map(|(inst, channel, notes)| json!({ "inst": inst, "channel": channel, "notes": notes })).collect();
+        self.ask("fit", json!({ "sketch": tune, "parts": parts, "bar": bar, "meter": meter }).to_string())
+    }
+    pub fn save_made(&self, tune: &Tune, bpm: f64, repeat: u32, only: Option<u32>, used: &[u8]) -> Result<Vec<u8>, String> {
+        self.ask("saveMade", json!({ "sketch": tune, "bpm": bpm, "repeat": repeat, "only": only, "used": used }).to_string())
     }
 }
 
@@ -213,6 +227,7 @@ pub fn add(score: &mut Score, made: &Made, from: i32) {
         return;
     }
     score.made = Some((from, from + made.whole, mask));
+    score.edited &= !mask;
     score.events.retain(|e| mask & bit(e.channel) == 0);
     score.controls.retain(|c| mask & bit(c.0) == 0);
     // Two parts may share a channel, and then a key they share: it's let go before it's struck again
@@ -250,11 +265,11 @@ mod tests {
         assert!(c.instruments.len() > 10 && c.keys.len() == 25);
         for s in &c.starters {
             let mut t = e.start(&s.id).unwrap();
-            let m = e.make(&t, 100.0, 2).unwrap();
+            let m = e.make(&t, 100.0, 2, &[]).unwrap();
             assert_eq!((m.parts.len(), m.chords.len(), m.whole), (t.parts.len(), t.chords.len(), m.length * 2), "{}", s.name);
             assert!(m.chords.iter().all(|c| c.ok) && !m.palette.is_empty());
             t.chords = e.suggest(&t, 1).unwrap();
-            assert!(!e.save_made(&t, 100.0, 1, None).unwrap().is_empty());
+            assert!(!e.save_made(&t, 100.0, 1, None, &[]).unwrap().is_empty());
         }
         let t = e.start("lateNight").unwrap();
         let r = e.read(&t, "Am7 | nope | F").unwrap();
@@ -265,8 +280,10 @@ mod tests {
     fn joins_what_plays_and_takes_its_channels() {
         let e = Engine::new().unwrap();
         let mut t = e.start("lateNight").unwrap();
-        t.parts[1].channel = 1; // on the piano's channel too
-        let m = e.make(&t, 100.0, 1).unwrap();
+        for (p, channel) in t.parts.iter_mut().zip([1, 1, 3]) {
+            p.channel = channel; // the bass is on the piano's channel too
+        }
+        let m = e.make(&t, 100.0, 1, &[]).unwrap();
         let on = |at, channel| Event { at, channel, kind: Kind::On { pitch: 60, velocity: 1 } };
         let mut s = Score { events: vec![on(0, 1), on(0, 2)], channels: 3, controls: vec![(1, 1, 0)], ..Default::default() };
         add(&mut s, &m, 3840);

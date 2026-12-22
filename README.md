@@ -71,7 +71,30 @@ Under **In your song**, choose the bar it starts at and how many times it goes r
 
 To keep the result, record onto those tracks and untick **Play in the song**. Or use **Save MIDI**, which includes the pedal and swells, and drag the file in.
 
-Made parts take over their channels, so give parts you're fixing other channels.
+Parts keep off channels your other parts are using. If you put one there yourself, it plays instead of what's there.
+
+### Edit notes and how they sound
+
+1. Set a MIDI track's output to **Midigen** and play it once, or open a file. A part from Create can come here too: **Parts › More › Edit by hand**.
+2. Open **Edit** and choose the part.
+3. Change the notes. Drag to move them, drag an end to change its length, and double-click to add one. **Draw notes** lets you drag out new ones. Drag round several to change them together.
+4. Pick a graph under the notes and draw on it:
+
+| Graph | What it changes |
+| --- | --- |
+| Loudness | How hard each note is struck |
+| Swell | How a held note grows and fades |
+| Vibrato | The mod wheel |
+| Pitch bend | Scoops up to a note, and falls off it |
+| Pedal | When the sustain pedal is down |
+
+Below each graph are ready-made shapes, such as **Rise and fall** or **Scoop up**. Select some notes and click one. **Each note** shapes every note by itself instead of the whole phrase.
+
+Your version plays instead of the track from then on, and playing the track again doesn't undo it. **Before** plays the part as it came, and **Start again** drops your changes. **Save MIDI** writes what you hear.
+
+**Add parts that fit** reads the chords of the parts you have and opens Create with them, on channels nothing else is using. Check the chords first: extra notes such as ninths are left out, and busy music can be misread.
+
+Swell, vibrato, pitch bend and pedal belong to the whole channel, as MIDI has it. If two notes sound at once, a curve moves both.
 
 ### Fix several instruments at once
 
@@ -138,8 +161,9 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/shape.js` | Fades, slurs, breaths and strums |
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
 | `src/create.js` | The Create page, as the plug-in asks for it |
+| `src/fit.js` | Reads chords from MIDI, so new parts fit it |
 | `src/mix.js`, `src/master.js` | Mixing pointers and the steps of a master |
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/fixpage.js` | The two pages |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |

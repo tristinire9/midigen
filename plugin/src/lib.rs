@@ -8,6 +8,8 @@ pub mod create;
 mod createpage;
 pub mod desk;
 pub mod ear;
+pub mod edit;
+mod editpage;
 mod export;
 mod fixpage;
 pub mod meter;
@@ -20,6 +22,7 @@ use brain::{Job, Shared};
 use create::Sketch;
 use createpage::CreatePage;
 use crossbeam::channel::Sender;
+use editpage::EditPage;
 use fixpage::FixPage;
 use nice_plug::context::process::SendEventError;
 use nice_plug::midi::{Channel, Key, VoiceID};
@@ -50,6 +53,8 @@ pub struct Midigen {
     incoming: Vec<Event>,
     outgoing: Vec<Event>,
     late: Vec<Event>,
+    /// Notes sounding because they were clicked, and how many samples each has left
+    taps: Vec<(u8, u8, i64)>,
     rate: f64,
     jobs: Sender<Job>,
     worker: Option<JoinHandle<()>>,
@@ -72,7 +77,7 @@ impl Default for Midigen {
             move || brain::run(inbox, song, sketch, shared)
         });
         Self {
-            settings, shared, player: Player::default(), incoming: Vec::with_capacity(2048), outgoing: Vec::with_capacity(8192), late: Vec::with_capacity(8192),
+            settings, shared, player: Player::default(), incoming: Vec::with_capacity(2048), outgoing: Vec::with_capacity(8192), late: Vec::with_capacity(8192), taps: Vec::with_capacity(32),
             rate: 48000.0, jobs, worker: worker.ok(),
         }
     }
@@ -143,6 +148,7 @@ impl Plugin for Midigen {
             EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
             window::Window::new(Some((
                 CreatePage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
+                EditPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
             ))),
         )
@@ -157,7 +163,7 @@ impl Plugin for Midigen {
         for channel in buffer.as_slice() {
             channel.fill(0.0);
         }
-        let Self { settings, shared, player, incoming, outgoing, late, .. } = self;
+        let Self { settings, shared, player, incoming, outgoing, late, taps, .. } = self;
         shared.blocks.fetch_add(1, Ordering::Relaxed);
         shared.amount.store(settings.amount.value() as u32, Ordering::Relaxed);
         incoming.clear();
@@ -188,6 +194,21 @@ impl Plugin for Midigen {
         player.block(clock, settings.repaired.value(), incoming, outgoing, &mut |h| {
             let _ = shared.heard.push(h);
         });
+        // Clicked notes sound only while the song is stopped, where nothing else is on their keys
+        taps.retain_mut(|(channel, pitch, left)| {
+            *left -= clock.samples as i64;
+            let stays = *left > 0 && !clock.playing;
+            if !stays {
+                outgoing.push(Event { at: 0, channel: *channel, kind: Kind::Off { pitch: *pitch } });
+            }
+            stays
+        });
+        while let Some(e) = shared.taps.pop() {
+            if let Kind::On { pitch, .. } = e.kind && !clock.playing && taps.len() < taps.capacity() && !taps.iter().any(|t| (t.0, t.1) == (e.channel, pitch)) {
+                outgoing.push(e);
+                taps.push((e.channel, pitch, (self.rate * 0.35) as i64));
+            }
+        }
         // What the host had no room for goes first next time, so no key is ever left down
         for i in 0..outgoing.len() {
             if let Err((_, SendEventError::HostBufferFull)) = context.try_send_event(tell(outgoing[i])) {

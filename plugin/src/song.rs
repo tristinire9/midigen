@@ -1,4 +1,5 @@
 //! What Midigen has heard, and what the user has said about it. Saved inside the DAW's song.
+use crate::edit::Edit;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,11 +39,14 @@ pub struct Part {
     pub notes: Vec<[i32; 4]>,
     /// [time, number, value]
     pub cc: Vec<[i32; 3]>,
+    /// The user's own version. Hearing the track again, or repairing it, leaves this alone.
+    #[serde(default)]
+    pub edit: Option<Edit>,
 }
 
 impl Part {
     pub fn new(channel: u8) -> Self {
-        Self { channel, name: format!("Channel {channel}"), inst: String::new(), pedal: true, fades: 1.0, early: 0, notes: vec![], cc: vec![] }
+        Self { channel, name: format!("Channel {channel}"), inst: String::new(), pedal: true, fades: 1.0, early: 0, notes: vec![], cc: vec![], edit: None }
     }
 }
 
@@ -78,17 +82,36 @@ pub struct Song {
     /// Differs after every change, and after a saved song is opened
     #[serde(skip, default = "fresh")]
     pub rev: u64,
+    /// Differs after every change by hand, which needs nothing repaired again
+    #[serde(skip, default = "fresh")]
+    pub hand: u64,
 }
 
 impl Default for Song {
     fn default() -> Self {
-        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, rev: fresh() }
+        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, rev: fresh(), hand: fresh() }
     }
 }
 
 impl Song {
     pub fn touch(&mut self) {
         self.rev = fresh();
+    }
+
+    /// The lowest channel no part is on, leaving 10 for drums. `also` are others to keep off.
+    pub fn free_channel(&self, also: &[u8]) -> Option<u8> {
+        (1..=16).find(|c| *c != 10 && !also.contains(c) && self.parts.iter().all(|p| p.channel != *c))
+    }
+
+    /// Adds a part in its place, instead of any other on its channel
+    pub fn put(&mut self, part: Part, bpm: f64) {
+        self.parts.retain(|p| p.channel != part.channel);
+        let i = self.parts.partition_point(|p| p.channel < part.channel);
+        self.parts.insert(i, part);
+        if self.tempos.is_empty() {
+            self.tempos.push(Tempo::new(0, bpm));
+        }
+        self.touch();
     }
 
     /// Forgets the music, and keeps the settings
@@ -100,7 +123,7 @@ impl Song {
     }
 
     pub fn length(&self) -> i32 {
-        let notes = self.parts.iter().flat_map(|p| p.notes.iter().map(|n| n[0] + n[1])).max().unwrap_or(0);
+        let notes = self.parts.iter().map(|p| p.notes.iter().map(|n| n[0] + n[1]).max().unwrap_or(0).max(p.edit.as_ref().map_or(0, |e| e.end()))).max().unwrap_or(0);
         notes.max(self.heard.last().map_or(0, |h| h.1))
     }
 

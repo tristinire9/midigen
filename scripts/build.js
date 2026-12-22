@@ -22,7 +22,7 @@ async function join(files) {
 }
 
 /** The script inside the Studio One plug-in, which runs it without a browser. */
-export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'create', 'mix', 'master', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
+export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'create', 'fit', 'mix', 'master', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
 
 export async function build() {
   const js = await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'create', 'zip', 'audio', 'ui', 'fixpage', 'app']);

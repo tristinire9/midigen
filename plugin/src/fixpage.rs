@@ -140,7 +140,8 @@ impl FixPage {
                 ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink(false).show(ui, |ui| {
                     let mut gone = None;
                     for part in &mut song.parts {
-                        let told = says.iter().find(|s| s.0 == part.channel).map(|s| s.1.as_slice()).unwrap_or_default();
+                        let by_hand = ["You’ve changed this one by hand, so it plays your version. See Edit.".to_string()];
+                        let told = if part.edit.as_ref().is_some_and(|e| e.on) { &by_hand } else { says.iter().find(|s| s.0 == part.channel).map(|s| s.1.as_slice()).unwrap_or_default() };
                         if self.part(ui, part, &instruments, told) {
                             gone = Some(part.channel);
                         }

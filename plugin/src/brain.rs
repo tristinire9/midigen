@@ -118,8 +118,18 @@ impl Opened {
     }
 }
 
+/// What each part comes to: the user's own version where there is one, else the repaired one
+pub fn finished(song: &Song, repaired: &[Repaired]) -> Vec<Repaired> {
+    song.parts.iter().zip(repaired).map(|(p, r)| match p.edit.as_ref().filter(|e| e.on) {
+        Some(e) => Repaired { inst: r.inst.clone(), notes: e.tidy(), cc: e.cc.clone(), says: vec![] },
+        None => r.clone(),
+    }).collect()
+}
+
 pub fn score(song: &Song, repaired: &[Repaired]) -> Score {
     let mut s = Score { heard: song.heard.clone(), ..Default::default() };
+    s.edited = song.parts.iter().filter(|p| p.edit.as_ref().is_some_and(|e| e.on)).fold(0, |m, p| m | bit(p.channel));
+    let repaired = &finished(song, repaired);
     for (part, r) in song.parts.iter().zip(repaired) {
         let channel = part.channel;
         s.channels |= bit(channel);
@@ -159,11 +169,19 @@ pub struct Shared {
     pub done: AtomicU64,
     /// The song's tempo and place in beats, as bits, and its meter. 0 until the host says.
     pub bpm: AtomicU64,
+    /// Notes to sound once, so the user hears what they clicked
+    pub taps: ArrayQueue<Event>,
+    /// The channel of a part the Edit page should open on, or 0
+    pub open_on: AtomicU32,
     pub beat: AtomicU64,
     pub meter: AtomicU32,
 }
 
 impl Shared {
+    /// Channels the Create page's parts are on
+    pub fn made_on(&self) -> Vec<u8> {
+        self.view.lock().unwrap().made.iter().flat_map(|m| m.parts.iter().map(|p| p.channel)).collect()
+    }
     /// The song's tempo, if the host has said
     pub fn bpm(&self) -> Option<f64> {
         Some(f64::from_bits(self.bpm.load(Ordering::Relaxed))).filter(|b| *b > 0.0)
@@ -192,13 +210,15 @@ pub struct View {
     /// What the Create page made last
     pub made: Option<Arc<Made>>,
     pub create_says: String,
+    /// The parts as repaired, by channel, and as the edit page starts from
+    pub fixed: Arc<Vec<(u8, Repaired)>>,
 }
 
 impl Default for Shared {
     fn default() -> Self {
         Self {
             heard: ArrayQueue::new(1 << 15), blocks: AtomicU32::new(0), score: Mutex::new(None), score_waiting: AtomicBool::new(false),
-            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
+            spent: ArrayQueue::new(64), amount: AtomicU32::new(80), view: Mutex::default(), done: AtomicU64::new(0), bpm: AtomicU64::new(0), taps: ArrayQueue::new(32), open_on: AtomicU32::new(0), beat: AtomicU64::new(0), meter: AtomicU32::new(0),
         }
     }
 }
@@ -209,6 +229,8 @@ pub enum Job {
     /// Start the sketch over from one of the ready ones
     Start(String),
     Suggest(u32),
+    /// Read the chords of the parts that are there, for new ones to go with them
+    Fit,
     /// Chords, as typed
     Read(String),
     /// The made music as a file: all of it, or one part
@@ -233,10 +255,12 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     let mut listener = Listener::default();
     let mut latest: Vec<Repaired> = vec![];
     let mut done = (0, 0);
+    let mut hand = 0;
     let mut fixed = Score::default();
     // What the made music was last made from: the sketch, the tempo, and the tick it starts at
     let mut made_for = (0, 0.0, 0);
     let mut made: Option<Arc<Made>> = None;
+    let mut made_off: Vec<u8> = vec![];
     let mut seen = (0, Instant::now());
     loop {
         let job = jobs.recv_timeout(Duration::from_millis(80));
@@ -266,7 +290,8 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             }
         }
 
-        create_job(&engine, &job, &sketch, &shared);
+        let used: Vec<u8> = song.lock().unwrap().parts.iter().map(|p| p.channel).collect();
+        create_job(&engine, &job, &sketch, &shared, &used);
         let mut fresh = false;
 
         let amount = shared.amount.load(Ordering::Relaxed);
@@ -285,14 +310,24 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
                             }
                         }
                     }
-                    shared.view.lock().unwrap().says = now.parts.iter().zip(&list).map(|(p, r)| (p.channel, r.says.clone())).collect();
-                    fixed = score(&now, &list);
-                    fresh = true;
+                    let mut v = shared.view.lock().unwrap();
+                    v.says = now.parts.iter().zip(&list).map(|(p, r)| (p.channel, r.says.clone())).collect();
+                    v.fixed = Arc::new(now.parts.iter().zip(&list).map(|(p, r)| (p.channel, r.clone())).collect());
+                    hand = 0;
                     latest = list;
                 }
                 Err(e) => say(format!("That couldn’t be repaired: {e}")),
             }
             shared.done.store(now.rev, Ordering::Release);
+        }
+
+        if hand != now.hand && latest.len() == now.parts.len() {
+            hand = now.hand;
+            fixed = score(&now, &latest);
+            fresh = true;
+        }
+        if matches!(job, Ok(Job::Fit)) {
+            fit(&engine, &now, &finished(&now, &latest), &sketch, &shared);
         }
 
         let s = sketch.lock().unwrap().clone();
@@ -301,8 +336,10 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             let (bpm, from) = if listener.listening() && made_for.1 > 0.0 { (made_for.1, made_for.2) } else { (shared.bpm().unwrap_or(tune.bpm), (s.bar - 1).max(0) * shared.bar()) };
             // Starting elsewhere needs nothing new, unless the sketch changed too
             let from = if s.rev != made_for.0 { (s.bar - 1).max(0) * shared.bar() } else { from };
-            if (s.rev, bpm) != (made_for.0, made_for.1) {
-                match engine.make(tune, bpm, s.repeat.clamp(1, 64)) {
+            if (s.rev, bpm) != (made_for.0, made_for.1) || made_off != used {
+                fresh = true;
+                made_off = used;
+                match engine.make(tune, bpm, s.repeat.clamp(1, 64), &made_off) {
                     Ok(m) => made = Some(Arc::new(m)),
                     Err(e) => shared.view.lock().unwrap().create_says = format!("That couldn’t be made: {e}"),
                 }
@@ -312,7 +349,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             made_for = (s.rev, bpm, from);
         }
         if fresh {
-            let mut all = Score { events: fixed.events.clone(), heard: fixed.heard.clone(), channels: fixed.channels, controls: fixed.controls.clone(), made: None };
+            let mut all = Score { events: fixed.events.clone(), heard: fixed.heard.clone(), channels: fixed.channels, controls: fixed.controls.clone(), edited: fixed.edited, made: None };
             if let Some(m) = made.as_ref().filter(|_| s.plays) {
                 create::add(&mut all, m, made_for.2);
             }
@@ -323,7 +360,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         match job {
             Ok(Job::Save(path)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                match engine.save(&now, &latest).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
+                match engine.save(&now, &finished(&now, &latest)).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string())) {
                     Ok(()) => say(format!("Saved {name}. Drag it onto your tracks.")),
                     Err(e) => say(format!("{name} wasn’t saved: {e}")),
                 }
@@ -334,8 +371,22 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     }
 }
 
+/// Sets the Create page up to play along with the parts that are there
+fn fit(engine: &Engine, song: &Song, parts: &[Repaired], sketch: &Mutex<Sketch>, shared: &Shared) {
+    let list: Vec<_> = song.parts.iter().zip(parts).map(|(p, r)| (r.inst.clone(), p.channel, r.notes.clone())).collect();
+    let now = sketch.lock().unwrap().tune.clone();
+    let tune = now.map_or_else(|| engine.start("lateNight"), Ok);
+    let says = tune.and_then(|t| engine.fit(&t, &list, 3840 * song.meter.0 / song.meter.1.max(1), song.meter)).map(|f| {
+        let mut s = sketch.lock().unwrap();
+        (s.tune, s.bar, s.repeat) = (Some(f.tune), f.bar, 1);
+        s.touch();
+        f.says
+    });
+    shared.view.lock().unwrap().create_says = says.unwrap_or_else(|e| format!("That didn’t work: {e}"));
+}
+
 /// Does what the Create page asked for
-fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, shared: &Shared) {
+fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, shared: &Shared, used: &[u8]) {
     let now = sketch.lock().unwrap().clone();
     let bpm = |s: &Sketch| shared.bpm().unwrap_or(s.tune.as_ref().map_or(120.0, |t| t.bpm));
     // Only what was asked for is changed, in case the user has moved on
@@ -349,7 +400,7 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let write = |only, path: &PathBuf| {
         let tune = now.tune.as_ref().ok_or("There’s nothing to save yet")?;
-        engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
+        engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only, used).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
     };
     let says: Result<String, String> = match (job, &now.tune) {
         (Ok(Job::Start(id)), _) => engine.start(id).map(|t| {
@@ -370,7 +421,7 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
         }),
         (Ok(Job::SaveMade(path, only)), _) => write(*only, path).map(|_| format!("Saved {}. Drag it into your song.", name(path))),
         (Ok(Job::SaveEach(folder)), Some(t)) => (|| {
-            let made = engine.make(t, bpm(&now), 1)?;
+            let made = engine.make(t, bpm(&now), 1, used)?;
             let live: Vec<_> = made.parts.iter().filter(|p| !p.mute).collect();
             for (i, p) in live.iter().enumerate() {
                 let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>().trim().replace(' ', "-").to_lowercase();
@@ -447,6 +498,40 @@ mod tests {
             assert_eq!(p.cc.len(), x.cc.len());
         }
         assert_eq!(e.open(&[1, 2, 3]).err().unwrap(), "That isn’t a MIDI file");
+    }
+
+    #[test]
+    fn what_was_changed_by_hand_is_what_plays_and_is_saved() {
+        let e = Engine::new().unwrap();
+        let mut s = band();
+        let r = e.repair(&s, 80).unwrap();
+        s.parts[1].edit = Some(crate::edit::Edit { notes: vec![[960, 400, 50, 99], [0, 2000, 50, 90]], cc: vec![[0, 11, 70]], on: true });
+        let made = score(&s, &r);
+        assert_eq!(made.edited, bit(2));
+        let bass: Vec<_> = made.events.iter().filter(|e| e.channel == 2).map(|e| (e.at, e.kind)).collect();
+        assert_eq!(bass.len(), 5, "two notes that don't overlap, and a swell");
+        assert_eq!(bass.last().unwrap(), &(1360, Kind::Off { pitch: 50 }));
+        let mut back = Song::default();
+        e.open(&e.save(&s, &finished(&s, &r)).unwrap()).unwrap().fill(&mut back);
+        assert_eq!((back.parts[1].notes.len(), back.parts[1].cc.len()), (2, 1));
+        // Hearing the track again leaves it alone, and it can be set aside
+        s.parts[1].notes.clear();
+        assert_eq!(finished(&s, &r)[1].notes.len(), 2);
+        s.parts[1].edit.as_mut().unwrap().on = false;
+        assert_eq!((score(&s, &r).edited, finished(&s, &r)[1].notes.len()), (0, r[1].notes.len()));
+    }
+
+    #[test]
+    fn new_parts_are_fitted_to_the_ones_there() {
+        let e = Engine::new().unwrap();
+        let s = band();
+        let r = e.repair(&s, 80).unwrap();
+        let (sketch, shared) = (Mutex::new(Sketch::default()), Shared::default());
+        fit(&e, &s, &r, &sketch, &shared);
+        let made = sketch.lock().unwrap().clone();
+        let t = made.tune.unwrap();
+        assert_eq!(t.chords.iter().map(|c| c.n.as_str()).collect::<Vec<_>>(), ["C", "Am", "F", "G"], "{}", shared.view.lock().unwrap().create_says);
+        assert!(t.parts.iter().all(|p| ![1, 2, 3, 10].contains(&p.channel) && p.channel > 0));
     }
 
     #[test]

@@ -4,7 +4,9 @@ use crate::advice::Named;
 use crate::brain::{Job, Shared};
 use crate::create::{Chord, Choices, Made, Player, Sketch, Tune};
 use crate::mixpage::{BAR, choose, soft};
-use crate::window::{FIELD, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
+use crate::edit::Edit;
+use crate::song::Part;
+use crate::window::{FIELD, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
 use crossbeam::channel::Sender;
 use egui::{self, Align, Align2, Color32, ComboBox, FontFamily, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Vec2, pos2};
 use std::sync::atomic::Ordering;
@@ -145,9 +147,9 @@ impl CreatePage {
         }
     }
 
-    /// Draws the page. Returns true to go back to the menu.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let (mut back, mut step) = (false, None);
+    /// Draws the page. Returns the page to go to, if any.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Page> {
+        let (mut back, mut step) = (None, None);
         // Work on a copy, so the lock isn't held while drawing
         let mut s = self.settings.sketch.lock().unwrap().clone();
         self.remember(&s);
@@ -157,7 +159,7 @@ impl CreatePage {
             (v.choices.clone(), v.made.clone(), v.create_says.clone())
         };
         ui.horizontal(|ui| {
-            back = menu_button(ui);
+            back = menu_button(ui).then_some(Page::Menu);
             ui.label(bold("Create", 20.0));
             ui.add_space(8.0);
             ui.checkbox(&mut s.plays, "Play in the song").on_hover_text("Each part goes out on its own MIDI channel. See In your song.");
@@ -239,11 +241,16 @@ impl CreatePage {
         ScrollArea::vertical().id_salt("create").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - BAR);
             if !says.is_empty() {
-                ui.add(Label::new(RichText::new(&says).color(if says.starts_with("Saved") { SOFT } else { PINK })).wrap());
+                ui.add(Label::new(RichText::new(&says).color(if says.starts_with("Saved") || says.starts_with("Read") { SOFT } else { PINK })).wrap());
             }
             match self.tab {
                 Tab::Chords => self.chords(ui, tune, &c, made.as_deref()),
-                Tab::Parts => self.parts(ui, tune, &c, made.as_deref()),
+                Tab::Parts => {
+                    let start = (s.bar - 1).max(0) * self.shared.bar();
+                    if self.parts(ui, tune, &c, made.as_deref(), start) {
+                        back = Some(Page::Edit);
+                    }
+                }
                 Tab::Feel => feel(ui, tune, &c),
                 Tab::Pedal => pedal(ui, tune, &c, made.as_deref()),
                 Tab::Song => song(ui, tune, &mut s.bar, &mut s.repeat, &self.shared, made.as_deref()),
@@ -341,7 +348,8 @@ impl CreatePage {
         });
     }
 
-    fn parts(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>) {
+    fn parts(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, start: i32) -> bool {
+        let mut by_hand = None;
         let instruments = names(&c.instruments, |i| (&i.id, &i.name));
         let mut gone = None;
         for (i, p) in tune.parts.iter_mut().enumerate() {
@@ -392,6 +400,12 @@ impl CreatePage {
                     if ui.button("Save this part").clicked() {
                         self.ask_save(&kind.name, false, Some(p.id));
                     }
+                    let heard = made.and_then(|m| m.parts.iter().find(|x| x.id == p.id)).filter(|x| !x.mute);
+                    if ui.add_enabled(heard.is_some(), egui::Button::new("Edit by hand")).on_hover_text("Moves it to the Edit page, to change its notes and curves").clicked() && let Some(x) = heard {
+                        if self.hand_over(x, &p.inst, start) {
+                            by_hand = Some(p.id);
+                        }
+                    }
                     if ui.button("Remove").clicked() {
                         gone = Some(p.id);
                     }
@@ -411,6 +425,32 @@ impl CreatePage {
             }
             soft(ui, if tune.parts.len() < 12 { "Add a part" } else { "That’s as many parts as it can play" });
         });
+        if let (Some(id), Some(m)) = (by_hand, made) {
+            // The others stay on the channels their instruments are listening to
+            for p in &mut tune.parts {
+                if p.id == id {
+                    (p.mute, p.channel) = (true, 0);
+                } else if let Some(x) = m.parts.iter().find(|x| x.id == p.id) {
+                    p.channel = x.channel;
+                }
+            }
+        }
+        by_hand.is_some()
+    }
+
+    /// Gives a made part to the Edit page, where it plays from now on
+    fn hand_over(&self, x: &crate::create::MadePart, inst: &str, start: i32) -> bool {
+        let on = self.shared.made_on();
+        let mut song = self.settings.song.lock().unwrap();
+        let taken = song.parts.iter().any(|p| p.channel == x.channel);
+        let Some(channel) = (if taken { song.free_channel(&on) } else { Some(x.channel) }) else { return false };
+        let notes = x.notes.iter().map(|n| [n[0] + start, n[1], n[2], n[3]]).collect();
+        let cc = x.cc.iter().map(|e| [e[0] + start, e[1], e[2]]).collect();
+        let part = Part { name: x.name.clone(), inst: inst.into(), edit: Some(Edit { notes, cc, on: true }), ..Part::new(channel) };
+        let bpm = self.shared.bpm().unwrap_or(120.0);
+        song.put(part, bpm);
+        self.shared.open_on.store(channel as u32, Ordering::Relaxed);
+        true
     }
 }
 
