@@ -1,0 +1,93 @@
+   Compiling midigen-plugin v1.0.0 (/home/runner/work/midigen/midigen/plugin)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.81s
+   Compiling midigen-plugin v1.0.0 (/home/runner/work/midigen/midigen/plugin)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.11s
+     Running unittests src/lib.rs (target/debug/build/midigen-plugin/874038ce9edef80f/out/midigen_plugin-874038ce9edef80f)
+
+running 47 tests
+test advice::tests::checks_the_master ... ok
+test brain::tests::a_long_song_is_repaired_quickly ... ok
+test brain::tests::a_saved_file_opens_again ... ok
+test brain::tests::new_parts_are_fitted_to_the_ones_there ... ok
+test brain::tests::repairs_a_band_together ... ok
+test brain::tests::the_worker_hears_repairs_and_hands_over_a_score ... ok
+test advice::tests::gives_pointers_for_the_chosen_tracks ... ok
+test brain::tests::what_was_changed_by_hand_is_what_plays_and_is_saved ... ok
+test create::tests::a_sketch_is_saved_with_the_song ... ok
+test create::tests::joins_what_plays_and_takes_its_channels ... ok
+test brain::tests::the_worker_makes_music_and_places_it_in_the_song ... ok
+test createpage::tests::parts_keep_what_makes_sense_when_they_change ... ok
+test desk::tests::knows_studio_one_by_either_name ... ok
+test desk::tests::learns_about_its_channel_and_lets_the_host_go ... ok
+test desk::tests::manages_without_a_host_that_talks ... ok
+test edit::tests::a_copy_lands_on_the_next_line ... ok
+test edit::tests::a_drawn_curve_changes_only_its_stretch_and_its_own_controller ... ok
+test edit::tests::a_key_is_never_struck_while_down ... ok
+test edit::tests::a_shape_holds_through_the_tail_and_lets_go_for_the_next_note ... ok
+test edit::tests::chords_count_as_one_moment ... ok
+test edit::tests::loudness_can_be_evened_and_built ... ok
+test edit::tests::notes_move_together_and_stop_at_the_edges ... ok
+test edit::tests::shapes_leave_things_as_they_should_be ... ok
+test edit::tests::small_things ... ok
+test edit::tests::the_pedal_goes_down_and_up ... ok
+test edit::tests::the_same_chord_again_is_not_a_change ... ok
+test create::tests::makes_music_for_each_sketch ... ok
+test meter::tests::finds_peaks_between_samples ... ok
+test meter::tests::a_mono_track_is_as_loud_as_its_one_side ... ok
+test meter::tests::hearing_a_part_again_replaces_it ... ok
+test meter::tests::hears_tone_and_stereo ... ok
+test meter::tests::two_tracks_in_the_same_place_clash ... ok
+test player::tests::joining_halfway_puts_the_pedal_down_first ... ok
+test player::tests::keys_played_while_stopped_are_heard_but_not_kept ... ok
+test player::tests::made_parts_play_beside_the_original_and_only_in_their_stretch ... ok
+test player::tests::parts_changed_by_hand_play_all_through ... ok
+test player::tests::plays_each_note_on_its_sample ... ok
+test player::tests::stopping_or_jumping_lets_everything_go ... ok
+test player::tests::swapping_scores_and_modes_mid_note_leaves_nothing_hanging ... ok
+test player::tests::the_original_passes_when_asked_or_where_nothing_was_heard ... ok
+test song::tests::a_loop_of_the_same_music_changes_nothing ... ok
+test song::tests::hears_several_parts_at_once ... ok
+test song::tests::playing_a_stretch_again_replaces_only_that_stretch_and_only_the_parts_that_played ... ok
+test song::tests::silence_is_not_a_take ... ok
+test song::tests::survives_being_saved_with_the_song ... ok
+test window::tests::mix_and_master_only_show_in_studio_one ... ok
+test meter::tests::loudness_matches_the_standard ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.28s
+
+     Running tests/host.rs (target/debug/build/midigen-plugin/a39fc96474d9e408/out/host-a39fc96474d9e408)
+
+running 6 tests
+test a_part_changed_by_hand_plays_instead_of_its_track ... ok
+test midigen_mix_passes_sound_through_and_asks_about_its_channel ... ok
+test mix_window ... ignored, opens a window
+test hears_a_band_then_plays_it_back_tighter ... ok
+test window ... ignored, opens a window
+test plays_a_sketch_from_the_create_page ... ok
+
+test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.18s
+
+   Doc-tests midigen_plugin
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test window ... size 760 x 540
+380,200: []
+240,185: [(0.0, 0, On(64, 70)), (0.5866666666666667, 0, Off(64))]
+51,31: []
+130,200: [(0.0, 0, Cc(64, 0))]
+110,283: []
+641,317: []
+215,397: [(0.0, 0, Cc(64, 0)), (0.0, 2, Cc(64, 0)), (0.0, 4, Cc(11, 100))]
+225,31: []
+2026-12-22T00:59:26.566737Z  WARN baseview::platform::x11::window_thread: Error while closing window: Request to X11 thread failed: Could not receive response (X11 thread disconnected)
+2026-12-22T00:59:26.567452Z  WARN baseview::platform::x11::error: X11 error X11Error { error_kind: Window, error_code: 3, sequence: 932, bad_value: 4194307, minor_opcode: 0, major_opcode: 4, extension_name: None, request_name: Some("DestroyWindow") }
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 17.44s
+
+Segmentation fault (core dumped)
