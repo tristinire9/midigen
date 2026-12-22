@@ -97,6 +97,8 @@ Midigen remembers the track once it has heard it, so you can set its output back
 
 To keep the result, record onto the new tracks, or use **Save MIDI** and drag the file in at the start of your song.
 
+Drag the window's bottom-right corner to resize it. The size is kept with your song.
+
 ### Edit notes and how they sound
 
 1. Set a MIDI track's output to **Midigen** and play it once, or open a file. A part from Create can come here too: **Parts › More › Edit by hand**.

@@ -47,6 +47,9 @@ pub struct Settings {
     pub song: Arc<Mutex<Song>>,
     #[persist = "sketch"]
     pub sketch: Arc<Mutex<Sketch>>,
+    /// The window's width and height
+    #[persist = "window"]
+    pub window: Arc<Mutex<(f32, f32)>>,
 }
 
 pub struct Midigen {
@@ -72,6 +75,7 @@ impl Default for Midigen {
             amount: IntParam::new("Timing fix", 80, IntRange::Linear { min: 0, max: 100 }).with_unit("%"),
             song: song.clone(),
             sketch: sketch.clone(),
+            window: Arc::new(Mutex::new(window::SIZE)),
         });
         let shared = Arc::new(Shared::default());
         let (jobs, inbox) = crossbeam::channel::unbounded();
@@ -148,13 +152,13 @@ impl Plugin for Midigen {
         create_egui_editor(
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
             RepaintNotifier::new(),
-            EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
+            EguiNiceSettings { title: "Midigen".into(), resize_hint: window::resizing(), ..Default::default() },
             window::Window::new(Some((
                 CreatePage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 AccompanyPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 EditPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
                 FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()),
-            ))),
+            )), self.settings.window.clone()),
         )
     }
 

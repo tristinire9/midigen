@@ -489,6 +489,18 @@ fn a_part_changed_by_hand_plays_instead_of_its_track() {
 }
 
 #[test]
+fn the_window_can_be_resized() {
+    let h = Daw::new();
+    unsafe {
+        let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
+        assert_eq!(view.canResize(), kResultOk);
+        let mut r: ViewRect = std::mem::zeroed();
+        assert_eq!(view.getSize(&mut r), kResultOk);
+        assert_eq!((r.right - r.left, r.bottom - r.top), (760, 540));
+    }
+}
+
+#[test]
 fn writes_a_bass_to_go_with_a_track() {
     use midigen_plugin::{accompany::Recipe, edit::Edit, song::{Part, Song}};
     let h = Daw::new();

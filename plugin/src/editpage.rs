@@ -331,7 +331,7 @@ impl EditPage {
     }
 
     fn roll(&mut self, ui: &mut egui::Ui, e: &mut Edit, channel: u8) {
-        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 190.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 190.0 + crate::window::spare() * 0.6), Sense::hover());
         let face = Rect::from_min_max(pos2(area.left() + KEYS, area.top() + RULER), area.max);
         let r = ui.interact(face, ui.scope_id().with("roll"), Sense::click_and_drag());
         let mouse = ui.input(|i| i.pointer.hover_pos());
@@ -507,7 +507,7 @@ impl EditPage {
     }
 
     fn chart(&mut self, ui: &mut egui::Ui, e: &mut Edit, lane: Lane) {
-        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
+        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0 + crate::window::spare() * 0.25), Sense::hover());
         let face = Rect::from_min_max(pos2(area.left() + KEYS, area.top()), area.max);
         let r = ui.interact(face, ui.scope_id().with("chart"), Sense::click_and_drag());
         let (from, per) = (self.from, self.across / face.width() as f64);

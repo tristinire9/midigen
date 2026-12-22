@@ -107,8 +107,8 @@ impl Plugin for Ear {
         create_egui_editor(
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
             RepaintNotifier::new(),
-            EguiNiceSettings { title: "Midigen Mix".into(), ..Default::default() },
-            window::Window::new(None),
+            EguiNiceSettings { title: "Midigen Mix".into(), resize_hint: window::resizing(), ..Default::default() },
+            window::Window::new(None, Arc::new(Mutex::new(window::SIZE))),
         )
     }
 

@@ -560,7 +560,7 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
 
 /// The chords, and the notes under them
 fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Option<f64>) {
-    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0), Sense::hover());
+    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0 + crate::window::spare() * 0.5), Sense::hover());
     let paint = ui.painter().with_clip_rect(area);
     let scale = area.width() / m.length.max(1) as f32;
     let x = |t: i32| area.left() + t as f32 * scale;
