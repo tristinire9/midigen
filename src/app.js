@@ -1,8 +1,8 @@
 // The page: keeps the song, draws it, and turns every change into new music.
 import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
-import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
-import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from './engine.js';
+import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
+import { generate, starterSong, newPart, setStyle, suggest, songKey, barOf, unitOf } from './engine.js';
 import { toMidi } from './midi.js';
 import { zip } from './zip.js';
 import { makePlayer } from './audio.js';
@@ -58,6 +58,7 @@ function draw({ parts = true, text = true } = {}) {
   const six = unit === 0.5;
 
   for (const id of ['mood', 'groove', 'beat', 'swing', 'human', 'bpm', 'key', 'title']) put($(id), song[id]);
+  $('playing').value = playingOf(song);
   $('swingOut').textContent = six ? 'not in 6/8' : +song.swing === 50 ? 'straight' : `${song.swing}%`;
   $('swing').disabled = six;
   $('humanOut').textContent = song.human === 0 ? 'on the grid' : song.human === 50 ? 'like the players' : song.human < 50 ? 'tighter' : 'looser';
@@ -198,6 +199,7 @@ function drawParts() {
 // ---- Feel
 $('starter').innerHTML = `<option value="">Pick a sketch</option>${named(STARTERS)}`;
 $('mood').innerHTML = named(MOODS);
+$('playing').innerHTML = `<option value="" disabled>A mix, set in Parts</option>${named(PLAYING)}`;
 $('groove').innerHTML = named(GROOVES);
 $('beat').innerHTML = options(Object.entries(BEATS).map(([k, v]) => [k, `${v.name}, ${v.meter.join('/')}`]));
 $('ccPick').innerHTML = `<option value="">Other</option>${options(PEDAL_INPUTS.map((p) => [p.cc, `${p.cc}: ${p.name}`]))}`;
@@ -219,6 +221,10 @@ on('starter', 'change', (e) => {
   e.target.value = '';
 });
 on('mood', 'change', (e) => change((s) => { s.mood = e.target.value; takes = 0; }));
+on('playing', 'change', (e) => change((s) => {
+  s.playing = e.target.value;
+  for (const p of s.parts) setStyle(p, styleIn(s.playing, p.inst));
+}));
 on('groove', 'change', (e) => change((s) => { s.groove = e.target.value; s.swing = Math.round(GROOVES[s.groove].swing8 * 100); }));
 on('beat', 'change', (e) => change((s) => {
   // Chords keep their number of bars when the time signature changes
@@ -314,14 +320,10 @@ on('parts', 'change', (e) => {
   change((s) => {
     const i = s.parts.findIndex((p) => p.id === +part);
     const p = s.parts[i];
-    if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { level: p.level, density: p.density, mute: p.mute });
+    if (k === 'inst') s.parts[i] = newPart(e.target.value, p.id, { style: styleIn(playingOf(s), e.target.value), level: p.level, density: p.density, mute: p.mute });
     else if (k === 'pedal') p[k] = e.target.checked;
-    else if (k === 'style') {
-      // A held pedal would undo short notes, so the foot comes off; it can be put back under More
-      if (e.target.value === 'short') p.pedal = false;
-      else if (p.style === 'short') p.pedal = INSTRUMENTS[p.inst].pedal;
-      p.style = e.target.value;
-    } else p[k] = +e.target.value;
+    else if (k === 'style') setStyle(p, e.target.value);
+    else p[k] = +e.target.value;
   });
 });
 on('parts', 'click', (e) => {
@@ -333,7 +335,7 @@ on('parts', 'click', (e) => {
 });
 on('add', 'change', (e) => {
   const inst = e.target.value;
-  if (inst) change((s) => { s.parts.push(newPart(inst, Math.max(0, ...s.parts.map((p) => p.id)) + 1)); });
+  if (inst) change((s) => { s.parts.push(newPart(inst, Math.max(0, ...s.parts.map((p) => p.id)) + 1, { style: styleIn(playingOf(s), inst) })); });
   e.target.value = '';
 });
 

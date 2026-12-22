@@ -2,6 +2,7 @@
 // Times inside patterns are sixteenths: "X" accent, "x" hit, "-" hold, "." rest.
 
 // fade: which of feel.js's FADES it follows, for sounds that can swell while held.
+// solo: usually one note at a time. slow: too soft an attack for quick notes.
 // gm: General MIDI program, 0-based. size: most notes in a chord. vel: usual velocity.
 export const INSTRUMENTS = {
   piano: { name: 'Piano', gm: 0, sound: 'keys', center: 64, lo: 48, hi: 84, size: 4, vel: 74, left: 43, pedal: true, style: 'ballad' },
@@ -9,11 +10,11 @@ export const INSTRUMENTS = {
   organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, fade: 'organ', style: 'hold' },
   guitar: { name: 'Guitar', gm: 25, sound: 'pluck', center: 57, lo: 40, hi: 79, size: 5, vel: 76, pedal: false, style: 'strum' },
   strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, fade: 'strings', style: 'hold' },
-  brass: { name: 'Brass', gm: 61, sound: 'brass', center: 60, lo: 46, hi: 79, size: 3, vel: 80, pedal: false, fade: 'brass', style: 'hold' },
-  wind: { name: 'Flute, sax and other winds', gm: 73, sound: 'wind', center: 72, lo: 58, hi: 91, size: 3, vel: 72, pedal: false, fade: 'wind', style: 'melody' },
-  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, fade: 'pad', style: 'hold' },
+  brass: { name: 'Brass', gm: 61, sound: 'brass', center: 60, lo: 46, hi: 79, size: 3, vel: 80, pedal: false, fade: 'brass', solo: true, style: 'hold' },
+  wind: { name: 'Flute, sax and other winds', gm: 73, sound: 'wind', center: 72, lo: 58, hi: 91, size: 3, vel: 72, pedal: false, fade: 'wind', solo: true, style: 'melody' },
+  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, fade: 'pad', slow: true, style: 'hold' },
   pluck: { name: 'Synth pluck', gm: 84, sound: 'synth', center: 69, lo: 52, hi: 91, size: 4, vel: 74, pedal: false, style: 'arpUp' },
-  lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, style: 'melody' },
+  lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, solo: true, style: 'melody' },
   bass: { name: 'Bass', gm: 33, sound: 'bass', center: 38, lo: 28, hi: 52, size: 1, vel: 86, pedal: false, bass: true, style: 'follow' },
   synthbass: { name: 'Synth bass', gm: 38, sound: 'sbass', center: 36, lo: 28, hi: 50, size: 1, vel: 90, pedal: false, bass: true, style: 'octaves' },
   drums: { name: 'Drums', gm: 0, sound: 'drums', center: 0, lo: 0, hi: 127, size: 1, vel: 88, pedal: false, drums: true, style: 'kit' },
@@ -31,6 +32,10 @@ export const STYLES = {
   arpUpDown: 'Arpeggio up and down',
   arpRandom: 'Arpeggio, shuffled',
   alberti: 'Alberti, low high mid high',
+  light: 'Light finger work',
+  fancy: 'Fancy finger work',
+  tinkle: 'Tinkles, high and soft',
+  build: 'Building tension',
   melody: 'Melody line',
   follow: 'Follow the beat',
   roots: 'Long root notes',
@@ -39,9 +44,30 @@ export const STYLES = {
   walking: 'Walking line',
   kit: 'Follow the beat',
 };
-const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'melody'];
-const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking'];
-export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? ['kit'] : INSTRUMENTS[inst].bass ? BASS : CHORDAL);
+const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'melody'];
+const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build'];
+const DRUMMING = ['kit', 'light', 'fancy', 'build'];
+export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? DRUMMING : INSTRUMENTS[inst].bass ? BASS : CHORDAL);
+
+// One way of playing for the whole band, and what it means for each kind of player
+export const PLAYING = {
+  own: { name: 'What suits each instrument' },
+  simple: { name: 'Simple chords', chords: 'hold', bass: 'roots', drums: 'kit' },
+  arps: { name: 'Arpeggios', chords: 'arpUpDown', bass: 'arpUp', drums: 'kit' },
+  light: { name: 'Light finger work', chords: 'light', bass: 'light', drums: 'light' },
+  fancy: { name: 'Fancy finger work', chords: 'fancy', bass: 'fancy', drums: 'fancy' },
+  tinkle: { name: 'Tinkles', chords: 'tinkle', bass: 'roots', drums: 'light' },
+  build: { name: 'Building tension', chords: 'build', bass: 'build', drums: 'build' },
+};
+export const styleIn = (playing, inst) => {
+  const I = INSTRUMENTS[inst];
+  return PLAYING[playing]?.[I.drums ? 'drums' : I.bass ? 'bass' : 'chords'] ?? I.style;
+};
+/** The way of playing every part shares, or '' when they differ. */
+export function playingOf({ parts, playing }) {
+  const fits = (id) => parts.every((p) => p.style === styleIn(id, p.inst));
+  return PLAYING[playing] && fits(playing) ? playing : Object.keys(PLAYING).find(fits) ?? '';
+}
 
 // vel: louder or softer. range: how far accents swing. shift: register in semitones.
 // legato: note length. skip: chance of leaving out a weak note. roll: ms between

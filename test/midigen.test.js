@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
-import { generate, starterSong, newPart, suggest, barOf, unitOf } from '../src/engine.js';
-import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, stylesFor } from '../src/presets.js';
+import { generate, starterSong, newPart, setStyle, suggest, barOf, unitOf } from '../src/engine.js';
+import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn, playingOf } from '../src/presets.js';
 import { toMidi } from '../src/midi.js';
 import { zip } from '../src/zip.js';
 
@@ -254,7 +254,7 @@ test('parts keep to the beats of the time signature', () => {
 
 test('no part plays quicker than an eighth in waltz and six-eight unless busy', () => {
   for (const beat of ['waltz', 'sixeight']) for (const inst of ['piano', 'bass']) for (const style of stylesFor(inst)) for (let seed = 1; seed < 6; seed++) {
-    if (style === 'strum') continue;
+    if (['strum', 'fancy', 'tinkle', 'build'].includes(style)) continue; // quick on purpose, or strummed
     const r = generate({ ...starterSong('waltz'), beat, mood: 'happy', human: 50, seed, parts: [newPart(inst, 1, { style })] });
     const ms = 60000 / r.song.bpm / 480;
     for (const n of r.parts[0].notes) assert.ok(Math.abs(n.t - Math.round(n.t / 240) * 240) * ms < 60, `${beat} ${style} ${n.t}`);
@@ -285,4 +285,50 @@ test('human feel stays close to the beat', () => {
   for (let seed = 1; seed <= 20; seed++) for (const n of places('waltz', 'piano', 'pulse', 1, { human: 50, seed, mood: 'dreamy' })) off.push(Math.abs(n.at - Math.round(n.at)) * 60000 / 72);
   off.sort((a, b) => a - b);
   assert.ok(off[Math.floor(off.length * 0.95)] < 35, `${off[Math.floor(off.length * 0.95)]}`);
+});
+
+test('every way of playing keeps each instrument on the grid and in key, in any time signature', () => {
+  for (const playing in PLAYING) for (const beat of ['pop', 'waltz', 'sixeight']) for (const inst in INSTRUMENTS) for (let seed = 1; seed < 4; seed++) {
+    const style = styleIn(playing, inst);
+    if (style === 'strum') continue; // spread across the strings
+    assert.ok(stylesFor(inst).includes(style), `${playing} ${inst}`);
+    const len = barOf(beat);
+    const chords = ['C', 'Am', 'F', 'G'].map((n) => ({ n, len, nudge: 0 }));
+    const r = check({ ...starterSong('lateNight'), beat, chords, seed, mood: 'happy', groove: 'straight', swing: 50, human: 0, parts: [newPart(inst, 1, { style })] }, `${playing} ${beat} ${inst}`);
+    const bar = len * 480;
+    for (const n of r.parts[0].notes) {
+      const grace = n.d < 60 * 1.5; // flicks sit just ahead of the beat
+      assert.ok(n.t % 120 === 0 || (style === 'tinkle' && grace), `${playing} ${beat} ${inst} at ${n.t}`);
+      if (!INSTRUMENTS[inst].drums && !INSTRUMENTS[inst].bass) assert.ok([0, 2, 4, 5, 7, 9, 11].includes(n.p % 12), `${playing} ${inst} pitch ${n.p}`);
+    }
+    if (!INSTRUMENTS[inst].drums) for (let b = 0; b < 4; b++) assert.ok(r.parts[0].notes.some((n) => n.t === b * bar) || (style === 'tinkle' && INSTRUMENTS[inst].solo) || style === 'melody' || style === 'follow', `${playing} ${beat} ${inst} bar ${b + 1}`);
+  }
+});
+
+test('tension builds, tinkles are high and soft, and fancy players take turns', () => {
+  const song = { ...starterSong('lateNight'), mood: 'happy', groove: 'straight', human: 0, chords: ['C', 'Am', 'F', 'G'].map((n) => ({ n, len: 4, nudge: 0 })) };
+  const play = (...parts) => generate({ ...song, parts }).parts.map((p) => p.notes);
+  const inBar = (notes, b) => notes.filter((n) => Math.floor(n.t / 1920) === b);
+  const mean = (a, k) => a.reduce((s, n) => s + n[k], 0) / a.length;
+  for (const inst of ['piano', 'strings', 'guitar', 'bass', 'drums']) {
+    const [n] = play(newPart(inst, 1, { style: 'build' }));
+    assert.ok(inBar(n, 3).length > inBar(n, 0).length * 1.5, inst);
+    assert.ok(mean(inBar(n, 3), 'v') > mean(inBar(n, 0), 'v') + 8, inst);
+  }
+  const [tinkle] = play(newPart('piano', 1, { style: 'tinkle' }));
+  assert.ok(tinkle.some((n) => n.p >= 84));
+  assert.ok(mean(tinkle, 'v') < mean(play(newPart('piano', 1, { style: 'pulse' }))[0], 'v'));
+  const [a, b] = play(newPart('piano', 1, { style: 'fancy' }), newPart('strings', 2, { style: 'fancy' }));
+  assert.ok(inBar(a, 0).length > inBar(b, 0).length && inBar(b, 1).length > inBar(a, 1).length);
+});
+
+test('the way of playing is recognised, and quick runs lift the pedal', () => {
+  const song = starterSong('lateNight');
+  assert.equal(playingOf(song), '');
+  for (const playing in PLAYING) {
+    song.playing = playing;
+    for (const p of song.parts) setStyle(p, styleIn(playing, p.inst));
+    assert.equal(playingOf(song), playing);
+    assert.equal(song.parts[0].pedal, playing !== 'fancy');
+  }
 });
