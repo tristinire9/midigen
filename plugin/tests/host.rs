@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
-use vst3::{Class, ComPtr, ComWrapper, Interface};
+use vst3::{Class, ComPtr, ComWrapper};
 
 #[derive(Default)]
 struct Events(RefCell<Vec<Event>>);
@@ -543,11 +543,196 @@ fn midigen_mix_passes_sound_through_and_asks_about_its_channel() {
     assert_eq!(other.state(), d.state());
 }
 
+#[test]
+fn the_window_can_be_resized() {
+    let h = Daw::new();
+    unsafe {
+        let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
+        assert_eq!(view.canResize(), kResultOk);
+        let mut r: ViewRect = std::mem::zeroed();
+        assert_eq!(view.getSize(&mut r), kResultOk);
+        assert_eq!((r.right - r.left, r.bottom - r.top), (760, 540));
+    }
+}
+
+/// A DAW's window on Windows: it takes the size the plug-in gives, and a new one only when asked
+#[cfg(windows)]
+mod desktop {
+    use super::*;
+    pub type Handle = *mut c_void;
+    #[repr(C)]
+    pub struct Message(pub Handle, pub u32, usize, isize, u32, [i32; 2], u32);
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn SetProcessDPIAware() -> i32;
+        pub fn GetDpiForSystem() -> u32;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Handle, menu: Handle, module: Handle, with: Handle) -> Handle;
+        fn SetWindowPos(w: Handle, after: Handle, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn GetClientRect(w: Handle, r: *mut [i32; 4]) -> i32;
+        pub fn GetWindow(w: Handle, which: u32) -> Handle;
+        fn PeekMessageW(m: *mut Message, w: Handle, from: u32, to: u32, remove: u32) -> i32;
+        fn TranslateMessage(m: *const Message) -> i32;
+        fn DispatchMessageW(m: *const Message) -> isize;
+        pub fn DestroyWindow(w: Handle) -> i32;
+    }
+
+    pub fn open(w: i32, h: i32) -> Handle {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let none = std::ptr::null_mut();
+        // A plain visible popup that doesn't draw over what's inside it
+        unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0x9200_0000, 0, 0, w, h, none, none, none, none) }
+    }
+    pub fn size(w: Handle) -> (i32, i32) {
+        let mut r = [0; 4];
+        unsafe { GetClientRect(w, &mut r) };
+        (r[2], r[3])
+    }
+    /// Runs the window for a while. Returns how often `child` drew, and how much of the time was spent on messages.
+    pub fn run(child: Handle, seconds: f64) -> (u32, f64) {
+        let (from, mut busy, mut drawn) = (Instant::now(), Duration::ZERO, 0);
+        while from.elapsed().as_secs_f64() < seconds {
+            let mut m: Message = unsafe { std::mem::zeroed() };
+            if unsafe { PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, 1) } == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let start = Instant::now();
+            unsafe {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            busy += start.elapsed();
+            drawn += (m.0 == child && m.1 == 0x000f) as u32;
+        }
+        (drawn, busy.as_secs_f64() / seconds)
+    }
+
+    pub struct Frame(pub Handle);
+    impl Class for Frame {
+        type Interfaces = (IPlugFrame,);
+    }
+    impl IPlugFrameTrait for Frame {
+        unsafe fn resizeView(&self, view: *mut IPlugView, r: *mut ViewRect) -> tresult {
+            unsafe {
+                SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, (*r).right - (*r).left, (*r).bottom - (*r).top, 0x16);
+                vst3::ComRef::from_raw(view).unwrap().onSize(r)
+            }
+        }
+    }
+}
+
+/// Needs a real graphics driver, which build machines don't have. Set the display to 125% or so first.
+#[cfg(windows)]
+#[test]
+#[ignore = "opens a window"]
+fn fits_its_window_and_leaves_the_host_time() {
+    use desktop::*;
+    let h = Daw::new();
+    unsafe {
+        SetProcessDPIAware();
+        for time in 0..2 {
+            let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
+            let mut r: ViewRect = std::mem::zeroed();
+            view.getSize(&mut r);
+            let window = open(r.right, r.bottom);
+            let frame = ComWrapper::new(Frame(window)).to_com_ptr::<IPlugFrame>().unwrap();
+            view.setFrame(frame.as_ptr());
+            assert_eq!(view.attached(window, kPlatformTypeHWND), kResultOk);
+            let child = GetWindow(window, 5);
+            run(child, 3.0);
+            let (outer, inner) = (size(window), size(child));
+            let (drawn, busy) = run(child, 3.0);
+            println!("opening {time}: scale {}%, first told {}x{}, host {outer:?}, plug-in {inner:?}, {:.0} frames/s, {:.0}% busy", GetDpiForSystem() * 100 / 96, r.right, r.bottom, drawn as f64 / 3.0, busy * 100.0);
+            let from = Instant::now();
+            view.setFrame(std::ptr::null_mut());
+            view.removed();
+            let closed = from.elapsed();
+            DestroyWindow(window);
+            println!("closed in {closed:?}, then the host's own window in {:?}", from.elapsed() - closed);
+            if std::env::var("LOOK").is_err() {
+                assert_eq!(outer, inner, "the host cuts the window off");
+                assert!(drawn < 45, "drew {drawn} times in 3 seconds");
+            }
+        }
+    }
+}
+
+/// A DAW's window on Linux: it resizes when asked, and lends the plug-in its main thread
+#[cfg(target_os = "linux")]
+struct Frame {
+    x: x11rb::rust_connection::RustConnection,
+    window: u32,
+    handlers: RefCell<Vec<(ComPtr<Linux::IEventHandler>, i32)>>,
+}
+#[cfg(target_os = "linux")]
+impl Class for Frame {
+    type Interfaces = (IPlugFrame, Linux::IRunLoop);
+}
+#[cfg(target_os = "linux")]
+impl IPlugFrameTrait for Frame {
+    unsafe fn resizeView(&self, view: *mut IPlugView, r: *mut ViewRect) -> tresult {
+        use x11rb::{connection::Connection, protocol::xproto::*};
+        unsafe {
+            let size = ConfigureWindowAux::new().width(((*r).right - (*r).left) as u32).height(((*r).bottom - (*r).top) as u32);
+            self.x.configure_window(self.window, &size).unwrap();
+            self.x.flush().unwrap();
+            vst3::ComRef::from_raw(view).unwrap().onSize(r)
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+impl Linux::IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, h: *mut Linux::IEventHandler, fd: i32) -> tresult {
+        self.handlers.borrow_mut().push((unsafe { vst3::ComRef::from_raw(h) }.unwrap().to_com_ptr(), fd));
+        kResultOk
+    }
+    unsafe fn unregisterEventHandler(&self, h: *mut Linux::IEventHandler) -> tresult {
+        self.handlers.borrow_mut().retain(|x| x.0.as_ptr() != h);
+        kResultOk
+    }
+    unsafe fn registerTimer(&self, _: *mut Linux::ITimerHandler, _: u64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn unregisterTimer(&self, _: *mut Linux::ITimerHandler) -> tresult {
+        kResultFalse
+    }
+}
+#[cfg(target_os = "linux")]
+impl Frame {
+    fn open(view: &ComPtr<IPlugView>) -> ComWrapper<Self> {
+        use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
+        let (x, n) = x11rb::connect(None).unwrap();
+        let window = x.generate_id().unwrap();
+        let mut r: ViewRect = unsafe { std::mem::zeroed() };
+        unsafe { view.getSize(&mut r) };
+        x.create_window(0, window, x.setup().roots[n].root, 0, 0, r.right as u16, r.bottom as u16, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        x.map_window(window).unwrap();
+        x.sync().unwrap();
+        let frame = ComWrapper::new(Self { x, window, handlers: RefCell::default() });
+        unsafe {
+            view.setFrame(frame.to_com_ptr::<IPlugFrame>().unwrap().as_ptr());
+            assert_eq!(view.attached(window as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
+        }
+        frame
+    }
+    /// Sleeps, answering the plug-in meanwhile
+    fn rest(&self, ms: u64) {
+        use Linux::IEventHandlerTrait;
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            // The plug-in only looks whether there's anything to read, so it can be asked at any time
+            for (h, fd) in self.handlers.borrow().clone() {
+                unsafe { h.onFDIsSet(fd) };
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "opens a window"]
 fn mix_window() {
-    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
     // A little band, with a few things wrong in it
     let noise = |t: f64| ((t * 91234.5).sin() * 43758.5453).fract();
     let hit = move |t: f64, every: f64, fall: f64| (-(t % every) * fall).exp();
@@ -557,22 +742,17 @@ fn mix_window() {
     let kick = move |t: f64| (t * 360.0).sin() * hit(t, 0.5, 14.0) * 0.9;
     let tracks: Vec<_> = [("Lead Vocal", true), ("Rhythm Gtr", true), ("Bass", false), ("Kick", false)].into_iter().map(|(n, s)| listen(n, false, s, 1.0).0).collect();
     let main = listen("Main", true, false, 1.0).0;
-    let (x, n) = x11rb::connect(None).unwrap();
-    let id = x.generate_id().unwrap();
-    x.create_window(0, id, x.setup().roots[n].root, 0, 0, 760, 540, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
-    x.map_window(id).unwrap();
-    x.sync().unwrap();
+    let view = unsafe { ComPtr::from_raw(main.edit.createView(ViewType::kEditor)) }.unwrap();
+    let frame = Frame::open(&view);
     let dir = std::env::var("SHOTS").unwrap_or(".".into());
     let shoot = |name: &str| {
-        std::thread::sleep(Duration::from_millis(2500));
+        frame.rest(2500);
         assert!(std::process::Command::new("import").args(["-window", "root", &format!("{dir}/{name}.png")]).status().unwrap().success());
     };
     let click = |x: i32, y: i32| {
         std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
     };
     unsafe {
-        let view = ComPtr::from_raw(main.edit.createView(ViewType::kEditor)).unwrap();
-        assert_eq!(view.attached(id as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
         shoot("m1-menu");
         click(280, 240);
         shoot("m2-mix-empty");
@@ -583,7 +763,7 @@ fn mix_window() {
         main.sound(24.0, move |t| (vocal(t) + guitar(t) + bass(t) + kick(t)) * 0.8);
         shoot("m3-mix");
         click(45, 30);
-        std::thread::sleep(Duration::from_millis(500));
+        frame.rest(500);
         click(490, 240);
         shoot("m4-master");
         click(32, 145);
@@ -596,26 +776,16 @@ fn mix_window() {
 #[test]
 #[ignore = "opens a window"]
 fn window() {
-    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
     let h = Daw::new();
     h.on();
-    let (x, n) = x11rb::connect(None).unwrap();
-    let screen = &x.setup().roots[n];
-    let id = x.generate_id().unwrap();
-    x.create_window(0, id, screen.root, 0, 0, 760, 540, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
-    x.map_window(id).unwrap();
-    x.sync().unwrap();
+    let view = unsafe { ComPtr::from_raw(h.edit.createView(ViewType::kEditor)) }.unwrap();
+    let frame = Frame::open(&view);
     let shoot = |name: &str| {
-        std::thread::sleep(Duration::from_millis(1200));
+        frame.rest(1200);
         assert!(std::process::Command::new("import").args(["-window", "root", name]).status().unwrap().success());
     };
     let dir = std::env::var("SHOTS").unwrap_or(".".into());
     unsafe {
-        let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
-        let mut r: ViewRect = std::mem::zeroed();
-        view.getSize(&mut r);
-        println!("size {} x {}", r.right - r.left, r.bottom - r.top);
-        assert_eq!(view.attached(id as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
         shoot(&format!("{dir}/w1.png"));
         h.play(&song(), 0.0, 16.5, true);
         h.wait(3);
@@ -632,5 +802,5 @@ fn window() {
         }
         view.removed();
     }
-    let _ = <IPlugView as Interface>::IID;
+    let _ = <IPlugView as vst3::Interface>::IID;
 }

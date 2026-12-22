@@ -19,7 +19,7 @@ use fixpage::FixPage;
 use nice_plug::context::process::SendEventError;
 use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::prelude::*;
-use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor};
+use nice_plug_egui::{EguiEditor, EguiEditorState, RepaintNotifier, create_egui_editor};
 use player::{Clock, Event, Kind, Player};
 use song::{BEND, PRESSURE, Song};
 use std::sync::atomic::Ordering;
@@ -34,6 +34,9 @@ pub struct Settings {
     pub amount: IntParam,
     #[persist = "song"]
     pub song: Arc<Mutex<Song>>,
+    /// The window's width and height
+    #[persist = "window"]
+    pub window: Arc<Mutex<(f32, f32)>>,
 }
 
 pub struct Midigen {
@@ -55,6 +58,7 @@ impl Default for Midigen {
             repaired: BoolParam::new("Play", true).with_value_to_string(Arc::new(|on| if on { "Fixed" } else { "Original" }.into())),
             amount: IntParam::new("Timing fix", 80, IntRange::Linear { min: 0, max: 100 }).with_unit("%"),
             song: song.clone(),
+            window: Arc::new(Mutex::new(window::SIZE)),
         });
         let shared = Arc::new(Shared::default());
         let (jobs, inbox) = crossbeam::channel::unbounded();
@@ -128,11 +132,12 @@ impl Plugin for Midigen {
     }
 
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let again = RepaintNotifier::new();
         create_egui_editor(
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
-            RepaintNotifier::new(),
-            EguiNiceSettings { title: "Midigen".into(), ..Default::default() },
-            window::Window::new(Some(FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone()))),
+            again.clone(),
+            window::settings("Midigen"),
+            window::Window::new(Some(FixPage::new(self.settings.clone(), self.shared.clone(), self.jobs.clone())), again, self.settings.window.clone()),
         )
     }
 

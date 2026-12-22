@@ -5,7 +5,7 @@ use crate::meter::Meter;
 use crate::window;
 use crossbeam::queue::ArrayQueue;
 use nice_plug::prelude::*;
-use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier, create_egui_editor};
+use nice_plug_egui::{EguiEditor, EguiEditorState, RepaintNotifier, create_egui_editor};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -104,11 +104,12 @@ impl Plugin for Ear {
     }
 
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let again = RepaintNotifier::new();
         create_egui_editor(
             EguiEditorState::from_size(nice_plug::editor::dpi::LogicalSize::new(window::SIZE.0, window::SIZE.1), 1.0),
-            RepaintNotifier::new(),
-            EguiNiceSettings { title: "Midigen Mix".into(), ..Default::default() },
-            window::Window::new(None),
+            again.clone(),
+            window::settings("Midigen Mix"),
+            window::Window::new(None, again, Arc::new(Mutex::new(window::SIZE))),
         )
     }
 

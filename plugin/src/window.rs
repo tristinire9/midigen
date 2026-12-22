@@ -3,14 +3,36 @@
 use crate::desk;
 use crate::fixpage::FixPage;
 use crate::mixpage::MixPages;
-use egui::{self, Align, Color32, ComboBox, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, TextStyle, UiBuilder, Vec2};
+use egui::{self, Align, Color32, ComboBox, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, TextStyle, UiBuilder, Vec2, ViewportCommand};
 use nice_plug::context::gui::GuiContext;
+use nice_plug::editor::ResizeHint;
+use nice_plug::editor::dpi::LogicalSize;
 use nice_plug_egui::baseview::HandlerError;
-use nice_plug_egui::{Frame, NiceEguiApp};
-use std::sync::Arc;
+use nice_plug_egui::{EguiNiceSettings, Frame, NiceEguiApp, RepaintNotifier};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The size it first opens at. The pages are laid out for this width, so it can't be narrower.
 pub const SIZE: (f32, f32) = (760.0, 540.0);
+const LEAST: (f32, f32) = (SIZE.0, 440.0);
+const MOST: (f32, f32) = (2600.0, 1700.0);
+
+/// Lets the window be dragged to size
+pub fn resizing() -> ResizeHint {
+    ResizeHint::resizable().with_min_max_logical_size(Some(LogicalSize::new(LEAST.0, LEAST.1)), Some(LogicalSize::new(MOST.0, MOST.1)))
+}
+
+fn sensible((w, h): (f32, f32)) -> (f32, f32) {
+    // Something unreadable in a saved song, rather than a size, becomes the usual one
+    if w.is_finite() && h.is_finite() { (w.clamp(LEAST.0, MOST.0), h.clamp(LEAST.1, MOST.1)) } else { SIZE }
+}
+
+/// How the window is set up. It's drawn again every 100 ms, by asking `again` each time it's drawn.
+/// egui's own way to ask for that ignores the wait on Windows, and draws without a pause on the
+/// host's own thread, which leaves the host too busy to answer the mouse or close the window.
+pub fn settings(title: &str) -> EguiNiceSettings {
+    EguiNiceSettings { title: title.into(), resize_hint: resizing(), repaint_poll_interval: Duration::from_millis(100), ..Default::default() }
+}
 
 pub const INK: Color32 = Color32::from_rgb(0xf5, 0xf0, 0xf0);
 pub const SOFT: Color32 = Color32::from_rgb(0xb3, 0xa8, 0xac);
@@ -46,11 +68,57 @@ pub struct Window {
     fix: Option<FixPage>,
     mix: MixPages,
     page: Page,
+    /// Asks for the window to be drawn again
+    again: RepaintNotifier,
+    /// The size to open at, kept with the song
+    size: Arc<Mutex<(f32, f32)>>,
+    /// Frames drawn since it was opened, and the size it's being opened at
+    drawn: u32,
+    target: Vec2,
+    /// From the mouse to the window's far corner, while the corner is dragged
+    grab: Option<Vec2>,
 }
 
 impl Window {
-    pub fn new(fix: Option<FixPage>) -> Self {
-        Self { fix, mix: MixPages::default(), page: Page::Menu }
+    pub fn new(fix: Option<FixPage>, again: RepaintNotifier, size: Arc<Mutex<(f32, f32)>>) -> Self {
+        Self { fix, mix: MixPages::default(), page: Page::Menu, again, size, drawn: 0, target: Vec2::new(SIZE.0, SIZE.1), grab: None }
+    }
+
+    /// Settles the window's size with the host. On a scaled display the window is bigger than the
+    /// host was first told, and the framework's word about it is lost because the window doesn't
+    /// count as open yet. The host then cuts off the edges. So it's told again, now that it listens:
+    /// a size that hasn't changed isn't passed on, which is why it takes two steps.
+    fn fit(&mut self, ui: &egui::Ui, now: Vec2) {
+        self.drawn = self.drawn.saturating_add(1);
+        match self.drawn {
+            2 => ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(self.target + Vec2::new(2.0, 2.0))),
+            5 => ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(self.target)),
+            0..9 => {}
+            _ => *self.size.lock().unwrap() = sensible((now.x, now.y)),
+        }
+    }
+
+    /// The corner to drag, for hosts whose own edges can't be
+    fn corner(&mut self, ui: &mut egui::Ui, whole: egui::Rect) {
+        let area = egui::Rect::from_min_max(whole.max - Vec2::splat(18.0), whole.max);
+        let r = ui.interact(area, ui.scope_id().with("corner"), Sense::drag());
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
+        }
+        let line = Stroke::new(1.5, if r.hovered() || r.dragged() { INK } else { SOFT });
+        for k in [5.0, 10.0] {
+            ui.painter().line_segment([whole.max - Vec2::new(k + 3.0, 3.0), whole.max - Vec2::new(3.0, k + 3.0)], line);
+        }
+        match r.interact_pointer_pos().filter(|_| r.dragged()) {
+            Some(at) => {
+                let grab = *self.grab.get_or_insert(whole.max - at);
+                let (w, h) = sensible((at.x + grab.x - whole.min.x, at.y + grab.y - whole.min.y));
+                if (Vec2::new(w, h) - whole.size()).length() > 1.0 {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
+                }
+            }
+            None => self.grab = None,
+        }
     }
 }
 
@@ -158,6 +226,8 @@ fn menu(ui: &mut egui::Ui, list: &[Page]) -> Option<Page> {
 impl NiceEguiApp for Window {
     fn build(&mut self, ctx: egui::Context, host: GuiContext, _: &mut Frame) -> Result<(), HandlerError> {
         style(&ctx);
+        let (w, h) = sensible(*self.size.lock().unwrap());
+        (self.drawn, self.target, self.grab) = (0, Vec2::new(w, h), None);
         if let Some(fix) = &mut self.fix {
             fix.host = Some(host);
         }
@@ -172,7 +242,16 @@ impl NiceEguiApp for Window {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut Frame) {
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        self.again.request_repaint();
+        let whole = ui.max_rect();
+        self.fit(ui, whole.size());
+        self.page(ui);
+        self.corner(ui, whole);
+    }
+}
+
+impl Window {
+    fn page(&mut self, ui: &mut egui::Ui) {
         let list = pages(self.fix.is_some(), desk::here());
         // With one thing to do, there's nothing to choose
         if let [only] = list[..] {
@@ -207,6 +286,13 @@ impl NiceEguiApp for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_size_is_kept_within_reason() {
+        assert_eq!(sensible((1000.0, 700.0)), (1000.0, 700.0));
+        assert_eq!(sensible((10.0, 90000.0)), (LEAST.0, MOST.1));
+        assert_eq!(sensible((f32::NAN, 500.0)), SIZE);
+    }
 
     #[test]
     fn mix_and_master_only_show_in_studio_one() {

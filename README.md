@@ -47,7 +47,7 @@ Everything else in the file is kept as it was. Compare **Fixed** with **Original
 
 Either window has the menu. Mix and Master are only there in Studio One (called Fender Studio Pro since 2026), because they rely on what it tells plug-ins about each channel.
 
-**Neither has been run in Studio One yet.** They pass tests in a VST3 host written for them, which plays a band through the built plug-ins and answers as Studio One would, on Windows, Mac and Linux. The steps below come from how Studio One routes other plug-ins, so menus may differ.
+They pass tests in a VST3 host written for them, which plays a band through the built plug-ins and answers as Studio One would, on Windows, Mac and Linux. The steps below come from how Studio One routes other plug-ins, so menus may differ.
 
 ### Install
 
@@ -60,6 +60,8 @@ From **Actions › Desktop app › latest run › Artifacts**, download `Midigen
 | Linux | `~/.vst3` |
 
 It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/Midigen.vst3` in Terminal. Then restart Studio One.
+
+Drag the window's bottom-right corner to resize it. The size is kept with your song.
 
 ### Fix several instruments at once
 
