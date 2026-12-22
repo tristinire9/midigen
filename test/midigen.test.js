@@ -211,6 +211,21 @@ test('chords are played by a hand, not a grid', () => {
   assert.ok(onGrid / count < 0.1);
 });
 
+test('the top note keeps the beat, even when the chord is rolled', () => {
+  for (const [inst, style] of [['piano', 'hold'], ['piano', 'ballad'], ['piano', 'comp'], ['guitar', 'strum']]) {
+    const late = [];
+    for (const mood of ['dreamy', 'romantic', 'sad']) for (let seed = 1; seed <= 20; seed++) {
+      const r = generate({ ...starterSong('lateNight'), mood, groove: 'straight', swing: 50, seed, parts: [newPart(inst, 1, { style })] });
+      for (const c of r.chords.slice(1)) {
+        const g = r.parts[0].notes.filter((n) => Math.abs(n.t - c.tick) < 90);
+        if (g.length > 2) late.push(((g.reduce((a, b) => (b.p > a.p ? b : a)).t - c.tick) * 60000) / r.song.bpm / 480);
+      }
+    }
+    late.sort((a, b) => a - b);
+    assert.ok(late.length > 200 && late[Math.floor(late.length * 0.95)] < 25, `${inst} ${style}: ${late[Math.floor(late.length * 0.95)]} ms`);
+  }
+});
+
 test('repeated bars are never the same twice, and no human feel means dead on the grid', () => {
   const chords = Array.from({ length: 4 }, () => ({ n: 'Am7', len: 4, nudge: 0 }));
   for (const inst of ['piano', 'bass', 'drums']) {

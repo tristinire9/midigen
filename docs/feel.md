@@ -17,20 +17,21 @@ The Midigen column measures its exported files with the same script, at the defa
 
 | Piano | Players, median (middle half) | Midigen, median (middle half) |
 | --- | --- | --- |
-| First to last note of a chord | 22 ms (13 to 34) | 23 ms (16 to 31) |
-| Top note ahead of the middle ones | 7 ms (-1 to 17) | 4 ms (-6 to 13) |
+| First to last note of a chord | 22 ms (13 to 34) | 20 ms (14 to 28) |
+| Top note ahead of the middle ones | 7 ms (-1 to 17) | 4 ms (-3 to 11) |
 | Top note louder than the middle ones | 10 (3 to 18) | 13 (9 to 17) |
-| Looseness of single notes in an even run | 9 ms (7 to 16) | 8 ms (7 to 9) |
+| Looseness of single notes in an even run | 9 ms (7 to 16) | 7 ms (6 to 8) |
 | Spread of loudness in a run | 6.6 (5.0 to 8.6) | 7.3 (6.3 to 8.3) |
 | Key held, as a share of the step | 0.90 (0.62 to 1.16) | 0.95 (0.82 to 1.07) |
-| Pedal up after the new chord | 21 ms (-22 to 68) | 27 ms (6 to 47) |
-| Pedal back down after the new chord | 145 ms (81 to 240) | 144 ms (120 to 167) |
+| Pedal up after the new chord | 21 ms (-22 to 68) | 31 ms (8 to 52) |
+| Pedal back down after the new chord | 145 ms (81 to 240) | 147 ms (123 to 173) |
 
 - Drums: each piece has its own usual loudness and lateness on every sixteenth, by style. Backbeats sit near 125 while ghost notes sit around 35 to 50, and ghosts land 10 to 25 ms late.
 - Errors wander instead of jumping: each one leans on the one before, and the whole band shares a slow drift.
 
 ## Where it differs on purpose, or falls short
 
+- The top note keeps the beat. A rolled chord or a strum leads up to it instead of starting there, and notes on the beat stray less than the ones between, because a tune that lands late sounds like a mistake.
 - Swells of loud and soft are gentler than in concert music (about 7 against 12.6), so a loop sits steadily in a mix.
 - Real players vary more from piece to piece than one setting can show. Moods, grooves and Human feel cover some of that.
 - Bass, guitar, strings, winds, brass and synth parts use the piano's measurements for touch and timing against the beat. Only their fades and strums were measured on their own.

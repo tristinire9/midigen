@@ -556,7 +556,7 @@ function perform(raw, ctx, opts) {
     const at = place.get(n.t);
     const ends = moved(n.end);
     const spread = n.of > 1 ? clamp(gauss(rand) * (I.fade ? 7 : 5), -14, 14) / ms(n.t) : 0;
-    const strum = want.inst === 'guitar' || !n.of || n.of < 2 ? 0 : spread;
+    const strum = want.inst === 'guitar' || !n.of || n.of < 2 ? 0 : n.k === n.of - 1 ? Math.min(0, spread) : spread; // the top one is never last
     const t = clamp(Math.round(at.t + strum), 0, length - 2);
     const beat = n.t % bar < EPS ? 1.04 : n.t % pulse < EPS ? 1 : 0.94;
     // A little under the track it's there for
