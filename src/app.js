@@ -1,5 +1,5 @@
 // The page: keeps the song, draws it, and turns every change into new music.
-import { parseChord, parseProgression, progressionText, diatonic, keyName } from './theory.js';
+import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, newPart, suggest, songKey, barOf, unitOf } from './engine.js';
@@ -222,9 +222,9 @@ on('mood', 'change', (e) => change((s) => { s.mood = e.target.value; takes = 0; 
 on('groove', 'change', (e) => change((s) => { s.groove = e.target.value; s.swing = Math.round(GROOVES[s.groove].swing8 * 100); }));
 on('beat', 'change', (e) => change((s) => {
   // Chords keep their number of bars when the time signature changes
-  const k = barOf(e.target.value) / barOf(s.beat);
-  s.beat = e.target.value;
-  if (k !== 1) for (const c of s.chords) c.len *= k;
+  const to = e.target.value;
+  if (barOf(to) !== barOf(s.beat) || unitOf(to) !== unitOf(s.beat)) s.chords = rebar(s.chords, { bar: barOf(s.beat), unit: unitOf(s.beat) }, { bar: barOf(to), unit: unitOf(to) });
+  s.beat = to;
 }));
 for (const id of ['swing', 'human']) on(id, 'input', (e) => change((s) => { s[id] = +e.target.value; }, { tag: id, parts: false }));
 number('bpm', 30, 260, (s, v) => { s.bpm = v; });

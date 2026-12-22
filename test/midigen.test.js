@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName } from '../src/theory.js';
-import { generate, starterSong, newPart, suggest, barOf } from '../src/engine.js';
+import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
+import { generate, starterSong, newPart, suggest, barOf, unitOf } from '../src/engine.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, stylesFor } from '../src/presets.js';
 import { toMidi } from '../src/midi.js';
 import { zip } from '../src/zip.js';
@@ -227,4 +227,62 @@ test('midigen.html and the plug-in are up to date with src (run npm run build)',
   const { readFile } = await import('node:fs/promises');
   assert.ok((await readFile(new URL('../midigen.html', import.meta.url), 'utf8')) === await build());
   assert.ok((await readFile(new URL('../plugin/src/midigen.js', import.meta.url), 'utf8')) === await buildPlugin());
+});
+
+// Where in its bar each note of a part is struck, played with no human feel
+const places = (beat, inst, style, density, over = {}) => {
+  const bar = barOf(beat);
+  const chords = ['C', 'F', 'G', 'C'].map((n) => ({ n, len: bar, nudge: 0 }));
+  const r = generate({ ...starterSong('lateNight'), beat, chords, mood: 'happy', groove: 'straight', swing: 50, human: 0, parts: [newPart(inst, 1, { style, density })], ...over });
+  return r.parts[0].notes.map((n) => ({ ...n, at: (n.t / 480) % bar }));
+};
+
+test('parts keep to the beats of the time signature', () => {
+  const on = (beat, inst, style, density, want, over) => {
+    const got = [...new Set(places(beat, inst, style, density, over).map((n) => n.at))].sort((a, b) => a - b);
+    assert.deepEqual(got, want, `${beat} ${style} ${density}`);
+  };
+  for (const [style, density, want] of [['hold', 2, [0, 2]], ['pulse', 0, [0, 2]], ['pulse', 1, [0, 1, 2]], ['ballad', 0, [0, 1, 2]], ['stride', 1, [0, 1, 2]], ['arpUp', 0, [0, 1, 2]]]) on('waltz', 'piano', style, density, want);
+  for (const [style, density, want] of [['roots', 2, [0, 2]], ['rootFifth', 0, [0, 2]], ['walking', 0, [0, 2]]]) on('waltz', 'bass', style, density, want);
+  for (const [style, density, want] of [['hold', 2, [0, 1.5]], ['ballad', 0, [0, 1.5]], ['arpUp', 0, [0, 1.5]], ['stride', 2, [0, 0.5, 1, 1.5, 2, 2.5]]]) on('sixeight', 'piano', style, density, want);
+  // The left hand of a ballad waltz plays one and three, never the "and" of two
+  const left = places('waltz', 'piano', 'ballad', 1).filter((n) => n.p < 48);
+  assert.ok(left.length && left.every((n) => n.at === 0 || n.at === 2));
+  // Off-beat beats stay off the beat
+  for (const density of [1, 2]) assert.ok(places('house', 'strings', 'comp', density).every((n) => n.at % 1 !== 0));
+});
+
+test('no part plays quicker than an eighth in waltz and six-eight unless busy', () => {
+  for (const beat of ['waltz', 'sixeight']) for (const inst of ['piano', 'bass']) for (const style of stylesFor(inst)) for (let seed = 1; seed < 6; seed++) {
+    if (style === 'strum') continue;
+    const r = generate({ ...starterSong('waltz'), beat, mood: 'happy', human: 50, seed, parts: [newPart(inst, 1, { style })] });
+    const ms = 60000 / r.song.bpm / 480;
+    for (const n of r.parts[0].notes) assert.ok(Math.abs(n.t - Math.round(n.t / 240) * 240) * ms < 60, `${beat} ${style} ${n.t}`);
+  }
+});
+
+test('chords sharing a bar change on its beats', () => {
+  const lens = (s, beat) => parseProgression(s, barOf(beat), unitOf(beat)).chords.map((c) => c.len);
+  assert.deepEqual(lens('C G | Am F C', 'waltz'), [2, 1, 1, 1, 1]);
+  assert.deepEqual(lens('C G Am | F C', 'pop'), [2, 1, 1, 2, 2]);
+  assert.deepEqual(lens('C G | F', 'sixeight'), [1.5, 1.5, 3]);
+  for (const beat of ['waltz', 'pop', 'sixeight']) {
+    const s = 'C G | Am F C | F | C D E F';
+    assert.equal(progressionText(parseProgression(s, barOf(beat), unitOf(beat)).chords, barOf(beat), unitOf(beat)), s);
+  }
+  const size = (beat) => ({ bar: barOf(beat), unit: unitOf(beat) });
+  const { chords } = parseProgression('C G | Am F C | F | F:8 | C', 4);
+  chords[1].nudge = 0.25;
+  const waltz = rebar(chords, size('pop'), size('waltz'));
+  assert.deepEqual(waltz.map((c) => c.len), [2, 1, 1, 1, 1, 3, 6, 3]);
+  assert.equal(waltz[1].nudge, 0.25);
+  assert.deepEqual(rebar(waltz, size('waltz'), size('sixeight')).slice(0, 2).map((c) => c.len), [1.5, 1.5]);
+  assert.deepEqual(rebar(waltz, size('waltz'), size('pop')).map((c) => c.len), [2, 2, 2, 1, 1, 4, 8, 4]);
+});
+
+test('human feel stays close to the beat', () => {
+  const off = [];
+  for (let seed = 1; seed <= 20; seed++) for (const n of places('waltz', 'piano', 'pulse', 1, { human: 50, seed, mood: 'dreamy' })) off.push(Math.abs(n.at - Math.round(n.at)) * 60000 / 72);
+  off.sort((a, b) => a - b);
+  assert.ok(off[Math.floor(off.length * 0.95)] < 35, `${off[Math.floor(off.length * 0.95)]}`);
 });

@@ -85,8 +85,53 @@ export function parseChord(symbol) {
 }
 
 /**
+ * Lengths for n chords sharing a bar, each starting on a beat: two in 3/4 are 2 + 1, three
+ * in 4/4 are 2 + 1 + 1. Beats are only divided when there are more chords than beats.
+ */
+export function shareBar(barLen, n, unit = 1) {
+  let slot = unit;
+  while (barLen / slot < n - 1e-6 && slot > 0.125) slot /= 2;
+  const slots = Math.round(barLen / slot);
+  if (slots < n) return Array(n).fill(barLen / n);
+  const at = (i) => Math.ceil((i * slots) / n - 1e-6) * slot;
+  return Array.from({ length: n }, (_, i) => at(i + 1) - at(i));
+}
+
+// How many chords from here fill one bar the way shareBar would split it, or 0
+function barful(chords, i, barLen, unit) {
+  let sum = 0;
+  for (let n = 1; i + n <= chords.length; n++) {
+    sum += chords[i + n - 1].len;
+    if (sum > barLen + 1e-6) return 0;
+    if (Math.abs(sum - barLen) < 1e-6) return shareBar(barLen, n, unit).every((l, k) => Math.abs(l - chords[i + k].len) < 1e-6) ? n : 0;
+  }
+  return 0;
+}
+
+/** Fits chords to a new time signature: the same number of bars, still changing on beats. */
+export function rebar(chords, from, to) {
+  const out = [];
+  const k = to.bar / from.bar;
+  let was = 0;
+  let now = 0;
+  for (let i = 0; i < chords.length;) {
+    const n = Math.abs(was / from.bar - Math.round(was / from.bar)) < 1e-6 ? barful(chords, i, from.bar, from.unit) : 0;
+    const lens = n ? shareBar(to.bar, n, to.unit) : null;
+    for (let j = 0; j < (n || 1); j++) {
+      const c = chords[i + j];
+      was += c.len;
+      const len = lens ? lens[j] : Math.max(to.unit / 2, Math.round((was * k) / to.unit) * to.unit - now);
+      now += len;
+      out.push({ ...c, len });
+    }
+    i += n || 1;
+  }
+  return out;
+}
+
+/**
  * Reads a written progression. Bars are split by "|" or a new line, chords in a
- * bar share it equally, "%" repeats the last chord and "Am:3" lasts 3 beats.
+ * bar share its beats, "%" repeats the last chord and "Am:3" lasts 3 beats.
  * barLen is in quarter notes; unit is the length of one beat in quarter notes.
  */
 export function parseProgression(text, barLen, unit = 1) {
@@ -96,11 +141,12 @@ export function parseProgression(text, barLen, unit = 1) {
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
-    for (const token of bar) {
+    const share = shareBar(barLen, bar.length, unit);
+    for (const [i, token] of bar.entries()) {
       const [, sym, beats] = /^(.*?)(?::(\d+(?:\.\d+)?))?$/.exec(token);
       const n = sym === '%' ? chords.at(-1)?.n : sym;
       if (!n || !parseChord(n)) { bad.push(token); continue; }
-      const len = beats ? +beats * unit : barLen / bar.length;
+      const len = beats ? +beats * unit : share[i];
       chords.push({ n, len: Math.min(64, Math.max(0.25, len)), nudge: 0 });
     }
   }
@@ -110,14 +156,9 @@ export function parseProgression(text, barLen, unit = 1) {
 export function progressionText(chords, barLen, unit = 1) {
   const bars = [];
   for (let i = 0; i < chords.length;) {
-    // Chords that share a bar equally are written together, without lengths
-    let n = 1;
-    const len = chords[i].len;
-    const share = Math.round(barLen / len);
-    if (Math.abs(share * len - barLen) < 1e-6) {
-      if (chords.slice(i, i + share).filter((c) => Math.abs(c.len - len) < 1e-6).length === share) n = share;
-      else n = 0;
-    } else n = 0;
+    // Chords that share a bar in the usual way are written together, without lengths
+    const n = barful(chords, i, barLen, unit);
+    const { len } = chords[i];
     if (n) bars.push(chords.slice(i, i + n).map((c) => c.n).join(' '));
     else bars.push(`${chords[i].n}:${+(len / unit).toFixed(3)}`);
     i += n || 1;

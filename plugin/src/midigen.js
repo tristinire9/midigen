@@ -87,8 +87,53 @@ function parseChord(symbol) {
 }
 
 /**
+ * Lengths for n chords sharing a bar, each starting on a beat: two in 3/4 are 2 + 1, three
+ * in 4/4 are 2 + 1 + 1. Beats are only divided when there are more chords than beats.
+ */
+function shareBar(barLen, n, unit = 1) {
+  let slot = unit;
+  while (barLen / slot < n - 1e-6 && slot > 0.125) slot /= 2;
+  const slots = Math.round(barLen / slot);
+  if (slots < n) return Array(n).fill(barLen / n);
+  const at = (i) => Math.ceil((i * slots) / n - 1e-6) * slot;
+  return Array.from({ length: n }, (_, i) => at(i + 1) - at(i));
+}
+
+// How many chords from here fill one bar the way shareBar would split it, or 0
+function barful(chords, i, barLen, unit) {
+  let sum = 0;
+  for (let n = 1; i + n <= chords.length; n++) {
+    sum += chords[i + n - 1].len;
+    if (sum > barLen + 1e-6) return 0;
+    if (Math.abs(sum - barLen) < 1e-6) return shareBar(barLen, n, unit).every((l, k) => Math.abs(l - chords[i + k].len) < 1e-6) ? n : 0;
+  }
+  return 0;
+}
+
+/** Fits chords to a new time signature: the same number of bars, still changing on beats. */
+function rebar(chords, from, to) {
+  const out = [];
+  const k = to.bar / from.bar;
+  let was = 0;
+  let now = 0;
+  for (let i = 0; i < chords.length;) {
+    const n = Math.abs(was / from.bar - Math.round(was / from.bar)) < 1e-6 ? barful(chords, i, from.bar, from.unit) : 0;
+    const lens = n ? shareBar(to.bar, n, to.unit) : null;
+    for (let j = 0; j < (n || 1); j++) {
+      const c = chords[i + j];
+      was += c.len;
+      const len = lens ? lens[j] : Math.max(to.unit / 2, Math.round((was * k) / to.unit) * to.unit - now);
+      now += len;
+      out.push({ ...c, len });
+    }
+    i += n || 1;
+  }
+  return out;
+}
+
+/**
  * Reads a written progression. Bars are split by "|" or a new line, chords in a
- * bar share it equally, "%" repeats the last chord and "Am:3" lasts 3 beats.
+ * bar share its beats, "%" repeats the last chord and "Am:3" lasts 3 beats.
  * barLen is in quarter notes; unit is the length of one beat in quarter notes.
  */
 function parseProgression(text, barLen, unit = 1) {
@@ -98,11 +143,12 @@ function parseProgression(text, barLen, unit = 1) {
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
-    for (const token of bar) {
+    const share = shareBar(barLen, bar.length, unit);
+    for (const [i, token] of bar.entries()) {
       const [, sym, beats] = /^(.*?)(?::(\d+(?:\.\d+)?))?$/.exec(token);
       const n = sym === '%' ? chords.at(-1)?.n : sym;
       if (!n || !parseChord(n)) { bad.push(token); continue; }
-      const len = beats ? +beats * unit : barLen / bar.length;
+      const len = beats ? +beats * unit : share[i];
       chords.push({ n, len: Math.min(64, Math.max(0.25, len)), nudge: 0 });
     }
   }
@@ -112,14 +158,9 @@ function parseProgression(text, barLen, unit = 1) {
 function progressionText(chords, barLen, unit = 1) {
   const bars = [];
   for (let i = 0; i < chords.length;) {
-    // Chords that share a bar equally are written together, without lengths
-    let n = 1;
-    const len = chords[i].len;
-    const share = Math.round(barLen / len);
-    if (Math.abs(share * len - barLen) < 1e-6) {
-      if (chords.slice(i, i + share).filter((c) => Math.abs(c.len - len) < 1e-6).length === share) n = share;
-      else n = 0;
-    } else n = 0;
+    // Chords that share a bar in the usual way are written together, without lengths
+    const n = barful(chords, i, barLen, unit);
+    const { len } = chords[i];
     if (n) bars.push(chords.slice(i, i + n).map((c) => c.n).join(' '));
     else bars.push(`${chords[i].n}:${+(len / unit).toFixed(3)}`);
     i += n || 1;
@@ -213,7 +254,7 @@ function near(pc, target, lo = 0, hi = 127) {
   return n;
 }
 
-return { mod12, noteName, parseChord, parseProgression, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
+return { mod12, noteName, parseChord, shareBar, rebar, parseProgression, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
 })();
 const presetsModule = (() => {
 // What each instrument, mood, groove and beat means to the engine.
@@ -710,10 +751,45 @@ function patternHits(pattern, from, to) {
   return out;
 }
 
-function gridHits(step, from, to) {
+/** Even steps inside [from, to), counted afresh from every bar line so they never drift across the bar. */
+function gridHits(step, from, to, bar) {
   const out = [];
-  for (let i = Math.ceil(from / step - EPS); i * step < to - EPS; i++) out.push({ t: i * step, d: step, acc: 1, i });
+  for (let b = Math.floor(from / bar + EPS); b * bar < to - EPS; b++) {
+    for (let i = 0; i * step < bar - EPS; i++) {
+      const t = b * bar + i * step;
+      if (t > from - EPS && t < to - EPS) out.push({ t, d: Math.min(step, bar - i * step), acc: 1 });
+    }
+  }
   return out;
+}
+
+const isOn = (t, pulse) => Math.abs(t / pulse - Math.round(t / pulse)) < 0.01;
+
+/** Where the bar divides in two, on a beat: 2 and 2 in 4/4, 2 and 1 in 3/4. */
+const halfOf = (bar, pulse) => Math.ceil(bar / pulse / 2 - EPS) * pulse;
+
+/** Which step of its bar a hit is. */
+const stepIn = (t, bar, step) => Math.round((((t % bar) + bar) % bar) / step);
+
+// Beats like house and reggae leave out the one on purpose; the rest are built on it
+const offbeat = (pattern) => !/x/i.test(pattern[0]);
+
+// The busy version of a comping pattern keeps its accents. On-beat patterns get the eighths
+// that have room around them; off-beat ones get an echo, so the beat itself stays empty.
+function busier(pattern) {
+  const hit = (s) => /x/i.test(pattern[(s + pattern.length) % pattern.length]);
+  return [...pattern].map((ch, s) => {
+    if (hit(s)) return ch;
+    if (offbeat(pattern)) return hit(s - 1) ? 'x' : ch;
+    return s % 2 === 0 && !hit(s - 1) && !hit(s + 1) ? 'x' : ch;
+  }).join('');
+}
+
+// A chord that changes inside a bar is played as it changes, not at the pattern's next hit
+function arrive(hits, c, pattern, bar) {
+  const mid = !isOn(c.s, bar);
+  if (!mid || offbeat(pattern) || !hits.length || hits[0].t < c.s + EPS) return hits;
+  return [{ t: c.s, d: hits[0].t - c.s, acc: 1 }, ...hits];
 }
 
 // A chord pulled early or pushed late takes its first hit with it
@@ -737,6 +813,7 @@ function generate(song) {
   const pulse = beat.meter[1] === 8 ? 1.5 : 1; // the beat you'd tap your foot to
   const total = song.chords.reduce((n, c) => n + c.len, 0);
   const length = Math.round(total * PPQ);
+  const sixteenths = [beat.comp, beat.bass, ...Object.values(beat.kit)].some((p) => [...p].some((ch, s) => s % 2 && /x/i.test(ch)));
   const ms = (n) => (n * song.bpm * PPQ) / 60000;
 
   // Swing: stretches the first half of each pair and squeezes the second
@@ -770,7 +847,7 @@ function generate(song) {
   const drift = swell(rng(song.seed * 53 + 7), BAND.driftLag, pulse, total);
   const loud = swell(rng(song.seed * 97 + 3), PIANO.swellLag, 2, secs(total));
   const human = song.human / 50; // 1 is as loose as the players measured
-  const ctx = { human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, total, length, ms, tick, chords, warp };
+  const ctx = { human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, sixteenths, total, length, ms, tick, chords, warp };
   const parts = song.parts.map((p) => makePart(p, ctx));
   // Drums live on channel 10; everyone else gets the next free channel
   let ch = 0;
@@ -818,6 +895,9 @@ function makePart(part, ctx) {
   const touch = wander(rand, PIANO.touchLag);
   const own = I.drums ? BAND.drumMs : PIANO.noteMs;
   const loose = new Map(times.map((k) => [k, { ms: clamp(early(), -2.2, 2.2) * own * human, v: touch() * PIANO.touch * human }]));
+  // The band can breathe around the beat, but not wander off it, least of all when notes come fast
+  const reach = Math.min(16 * human, (60000 / song.bpm / 4) * 0.15);
+  const tether = (x) => (reach ? reach * Math.tanh(x / reach) : 0);
   const mid = raw.reduce((n, x) => n + x.p, 0) / raw.length;
   let notes = [];
   for (const n of raw) {
@@ -833,7 +913,7 @@ function makePart(part, ctx) {
     const line = I.drums ? 0 : clamp((n.p - mid) * PIANO.perSemitone, -6, 6);
     const late = I.drums && n.p === DRUM_NOTES.kick ? 0 : groove.late + (onPulse ? 0 : groove.off);
     const lean = ctx.drift(n.t) * BAND.driftMs * human;
-    const t = clamp(tick(n.t) + Math.round(ms(late + lean + L.ms + n.delay)), 0, length - 1);
+    const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + L.ms) + n.delay)), 0, length - 1);
     // Fingers come up by the chord change, so nothing old is caught by the next pedal press
     const end = n.c ? Math.min(tick(n.t + n.d), n.c.end) : Math.min(t + ms(60), length);
     const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
@@ -894,16 +974,16 @@ function tidy(notes, length) {
  * Pedal moves: up just after each new chord lands, so the old one is still
  * ringing as the new one starts, then down again once it's clear.
  */
-function pedal({ song, chords, length, ms, tick, bar, human, groove, drift }) {
+function pedal({ song, chords, length, ms, tick, bar, pulse, human, groove, drift }) {
   // The foot follows the hands: behind the beat when they are
   const foot = (t) => (t > 0 && t < length ? clamp(t + Math.round(ms(groove.late + drift(t / PPQ) * BAND.driftMs * human)), 1, length - 1) : t);
   const rand = rng(song.seed * 17 + 5); // one foot: the same for every part
   const marks = new Map(); // tick -> is there a chord to catch
   for (const c of chords) {
     marks.set(foot(c.tick), !c.chord.rest);
-    const step = song.pedal.change === 'bar' ? bar : song.pedal.change === 'half' ? bar / 2 : 0;
+    const step = song.pedal.change === 'bar' ? bar : song.pedal.change === 'half' ? halfOf(bar, pulse) : 0;
     if (step && !c.chord.rest) {
-      for (let i = Math.floor(c.s / step + EPS) + 1; i * step < c.e - EPS; i++) if (i * step > c.s + 0.25) marks.set(foot(tick(i * step)), true);
+      for (const h of gridHits(step, c.s, c.e, bar)) if (h.t > c.s + 0.25) marks.set(foot(tick(h.t)), true);
     }
   }
   const at = [...marks].sort((a, b) => a[0] - b[0]);
@@ -956,7 +1036,7 @@ function ringOn(notes, moves, length) {
   });
 }
 
-const RATE = [1, 0.5, 0.25]; // sparse, medium, busy
+const rate = (density, pulse) => [pulse, 0.5, 0.25][density]; // sparse, medium, busy
 
 function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
   const { mood, beat, pulse, bar, human } = ctx;
@@ -965,11 +1045,12 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
   // Fingers never land quite together: the top note leads and sings, the rest sit under it
   const roll = (list, t, d, v = 1, spread = mood.roll) => {
     const gap = rand() < 0.3 ? spread : 0; // rolled now and then, not every time
+    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0; // and across the beat, not after it
     list.forEach((p, i) => {
       const top = i === list.length - 1 && i > 0;
       const finger = (gauss(rand) * PIANO.chordMs - (top ? PIANO.topEarly : 0)) * human;
       const weight = (top ? PIANO.topLoud : i ? 0 : PIANO.bassLoud) + gauss(rand) * 5 * human;
-      emit(c, t, d, p, v, i * gap + clamp(finger, -30, 30), weight);
+      emit(c, t, d, p, v, i * gap - lead + clamp(finger, -22 * human, 22 * human), weight);
     });
   };
   // How long a key stays down before the next one: sometimes short of it, sometimes past it
@@ -978,34 +1059,36 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
   const some = (h, list) => (weak(h) && list.length > 2 && rand() < 0.4 * Math.min(1, human) ? list.slice(1) : list);
   const strum = (list, t, d, v) => {
     const gap = Math.max(7, mood.roll * 0.7) * (1 + gauss(rand) * 0.2 * human); // no two strokes at one speed
-    list.forEach((p, i) => emit(c, t, d, p, v, i * gap + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
+    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0;
+    list.forEach((p, i) => emit(c, t, d, p, v, i * gap - lead + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
   };
-  const weak = (h) => Math.abs(h.t / pulse - Math.round(h.t / pulse)) > 0.01;
+  const weak = (h) => !isOn(h.t, pulse);
   const drop = (h) => weak(h) && rand() < mood.skip;
   const leftAt = (I.left ?? 45) + shift;
   const root = near(c.chord.bass, leftAt, 24);
   const fifth = near(c.chord.root + (c.chord.iv.find((v) => v >= 6 && v <= 8) ?? 0), root + 6, 24);
   const upper = notes.filter((n) => n > root + 2);
 
+  const half = halfOf(bar, pulse);
+  const grid = (step) => placed(gridHits(step, c.s, c.e, bar), c, step);
+
   if (style === 'hold') {
-    const step = [span, bar, bar / 2][density];
-    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    const hits = density ? grid(density === 1 ? bar : half) : [{ t: c.s, d: span, acc: 1 }];
     if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
     for (const h of hits) roll(notes, h.t, Math.min(h.d, c.e - h.t), h.acc);
     if (c.chord.bass !== c.chord.root && I.left) emit(c, c.s, span, root);
   } else if (style === 'pulse') {
-    const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : pulse * 2;
-    for (const h of placed(gridHits(step, c.s, c.e), c, step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
+    const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : Math.min(bar, pulse * 2);
+    for (const h of grid(step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
     if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
   } else if (style === 'short') {
     // Off the string: about half of each step sounds, and never long enough to swell
-    const step = [pulse, 0.5, 0.25][density];
-    for (const h of placed(gridHits(step, c.s, c.e), c, step)) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
+    for (const h of grid(rate(density, pulse))) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
   } else if (style === 'comp' || style === 'strum') {
-    const swap = density === 2 ? beat.comp.replace(/\.\./g, '.x').replace(/--/g, '-x') : beat.comp;
+    const swap = density === 2 ? busier(beat.comp) : beat.comp;
     let hits = patternHits(swap, c.s, c.e);
     if (density === 0) hits = hits.filter((h, i) => i % 2 === 0);
-    hits = vary(hits.filter((h) => !drop(h)), c, ctx, rand);
+    hits = vary(arrive(hits.filter((h) => !drop(h)), c, swap, bar), c, ctx, rand);
     hits = placed(hits, c, 0.5);
     hits.forEach((h) => {
       const d = Math.min(h.d * (style === 'strum' ? 1 : mood.legato), c.e - h.t);
@@ -1016,58 +1099,62 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand) {
     });
     if (I.left && style === 'comp') emit(c, c.s, Math.min(span, bar) * 0.9, root, 0.95);
   } else if (style === 'ballad') {
-    // Left hand: root, then fifth halfway. Right hand: chord on the pulse, broken between
-    const half = Math.min(bar / 2, span);
-    placed(gridHits(half, c.s, c.e), c, half).forEach((h, i) => emit(c, h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
-    const step = [pulse, 0.5, 0.25][density];
+    // Left hand: root, then fifth halfway (on three in 3/4). Right hand: chord on the pulse, broken between
+    grid(half).forEach((h, i) => emit(c, h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
     const seq = upper.length ? upper : notes;
-    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
-      const beatNo = Math.round(((h.t - c.s0) % bar) / pulse * 100) / 100;
+    grid(rate(density, pulse)).forEach((h, i) => {
+      const beatNo = Math.round(((h.t % bar) / pulse) * 100) / 100;
       if (i === 0) roll(seq, h.t, Math.min(pulse, c.e - h.t), 0.95);
       else if (Number.isInteger(beatNo) && beatNo % 2 === 0) roll(seq.slice(-2), h.t, Math.min(pulse, c.e - h.t), 0.92);
       else if (!drop(h)) emit(c, h.t, Math.min(held(h.d * 1.5), c.e - h.t), seq[(i * 2 + (i >> 2)) % seq.length], 0.86, 0, 0, true);
     });
   } else if (style === 'stride') {
-    const step = density === 2 ? pulse / 2 : pulse;
-    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
-      const n = Math.round(((h.t - c.s0) % bar) / step);
+    const step = density === 2 ? 0.5 : pulse;
+    grid(step).forEach((h, i) => {
+      const n = stepIn(h.t, bar, step);
       const low = i === 0 || n === 0 || (bar === 4 && n % 2 === 0);
       if (low) emit(c, h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
       else if (density || n === 1) roll(upper.length ? upper : notes, h.t, h.d * mood.legato, 0.88, mood.roll / 2);
     });
   } else {
     // Arpeggios: the chord spread over about an octave and a half
-    const step = RATE[density];
+    const step = rate(density, pulse);
     const tones = [...notes, ...notes.map((n) => n + 12)].filter((n) => n <= I.hi + shift + 4).slice(0, notes.length + 2);
     const down = tones.slice(1, -1).reverse();
-    const run = { arpUp: tones, arpUpDown: [...tones, ...down], alberti: [notes[0], notes.at(-1), notes[1] ?? notes[0], notes.at(-1)] }[style];
+    const [low, high, inner] = [notes[0], notes.at(-1), notes[1] ?? notes[0]];
+    // Alberti figures come in fours; three to a beat or a bar needs its own shape
+    const perBeat = Math.round(pulse / step);
+    const figure = perBeat === 3 ? [low, inner, high] : perBeat % 3 && Math.round(bar / step) % 4 === 0 ? [low, high, inner, high] : [low, high, inner, high, inner, high];
+    const run = { arpUp: tones, arpUpDown: [...tones, ...down], alberti: figure }[style];
     let last = -1;
-    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
+    let from = 0;
+    grid(step).forEach((h, i) => {
+      if (i && isOn(h.t, bar)) from = i; // the shape starts again with the bar
       if (i && drop(h)) return;
-      let p = run?.[i % run.length];
+      let p = run?.[(i - from) % run.length];
       if (!run) {
         const pool = tones.filter((n) => n !== last);
         p = i === 0 ? tones[0] : pool[Math.floor(rand() * pool.length)] ?? tones[0];
       }
       last = p;
-      emit(c, h.t, Math.min(held(h.d), c.e - h.t), p, i % 4 === 0 ? 1.02 : 0.95, 0, 0, true);
+      emit(c, h.t, Math.min(held(h.d), c.e - h.t), p, weak(h) ? 0.95 : 1.02, 0, 0, true);
     });
     if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
   }
 }
 
 // Players don't loop: now and then a weak hit is left out, or a quick one leads into the next
-function vary(hits, c, { human, pulse }, rand) {
+function vary(hits, c, { human, pulse, sixteenths }, rand) {
   const often = 0.12 * Math.min(1.5, human);
-  const strong = (t) => Math.abs(t / pulse - Math.round(t / pulse)) < 0.01;
+  const lead = sixteenths ? 0.25 : 0.5; // sixteenths only where the beat has them
   const out = [];
   hits.forEach((h, i) => {
-    if (i && !strong(h.t) && rand() < often) return;
+    if (i && !isOn(h.t, pulse) && rand() < often) return;
     out.push(h);
     const next = hits[i + 1]?.t ?? c.e;
     if (next - h.t >= 1 && next < c.e && rand() < often) {
-      h.d = Math.min(h.d, next - h.t - 0.25);
-      out.push({ t: next - 0.25, d: 0.2, acc: 0.72 });
+      h.d = Math.min(h.d, next - h.t - lead);
+      out.push({ t: next - lead, d: lead * 0.8, acc: 0.72 });
     }
   });
   return out;
@@ -1083,33 +1170,40 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
   const { style, density } = part;
   const base = 0.7 + mood.legato * 0.3;
   const len = () => clamp(base + gauss(rand) * 0.08 * human, 0.4, 1.02);
+  const half = halfOf(bar, pulse);
+  const grid = (step) => placed(gridHits(step, c.s, c.e, bar), c, step);
   if (style === 'roots') {
-    const step = [c.e - c.s, bar, bar / 2][density];
-    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    const hits = density ? grid(density === 1 ? bar : half) : [{ t: c.s, d: c.e - c.s, acc: 1 }];
     if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
     for (const h of hits) emit(c, h.t, Math.min(h.d * len(), c.e - h.t), root, h.acc);
   } else if (style === 'follow') {
     let hits = patternHits(beat.bass, c.s, c.e);
-    if (density === 0) hits = hits.filter((h) => h.acc > 1 || Number.isInteger(h.t));
-    placed(vary(hits, c, ctx, rand), c, 0.5).forEach((h, i, all) => {
+    if (density === 0) hits = hits.filter((h) => h.acc > 1 || isOn(h.t, pulse));
+    placed(vary(arrive(hits, c, beat.bass, bar), c, ctx, rand), c, 0.5).forEach((h, i, all) => {
       const colour = density === 2 && i > 0 && rand() < 0.45;
       const p = colour ? (rand() < 0.5 ? near(c.chord.bass, root + 12, lo, hi) : fifth) : i === all.length - 1 && i > 1 && density ? fifth : root;
       emit(c, h.t, Math.min(h.d * len(), c.e - h.t), p, h.acc);
     });
   } else if (style === 'rootFifth') {
-    const step = [bar / 2, bar / 2, pulse][density];
-    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => {
-      emit(c, h.t, h.d * len(), i % 2 ? fifth : root, i % 2 ? 0.92 : 1);
-      if (density === 1 && step > 1) emit(c, h.t + step - 0.5, 0.45, i % 2 ? root : fifth, 0.78);
+    const step = density === 2 ? pulse : half;
+    grid(step).forEach((h, i) => {
+      const odd = i > 0 && stepIn(h.t, bar, step) % 2 === 1;
+      emit(c, h.t, h.d * len(), odd ? fifth : root, odd ? 0.92 : 1);
+      if (density === 1 && h.d >= 1 && h.t + h.d < c.e + EPS) emit(c, h.t + h.d - 0.5, 0.45, odd ? root : fifth, 0.78);
     });
   } else if (style === 'octaves') {
-    const step = RATE[density];
+    const step = rate(density, pulse);
     const top = root + 12 <= hi + 5 ? root + 12 : root;
-    placed(gridHits(step, c.s, c.e), c, step).forEach((h, i) => emit(c, h.t, h.d * 0.8 * len(), i % 2 ? top : root, i % 2 ? 0.88 : 1.03));
+    // Low then high, or low, high, high where the beat or bar comes in threes
+    const group = Math.round((density ? pulse : bar) / step);
+    grid(step).forEach((h, i) => {
+      const n = stepIn(h.t, bar, step);
+      const up = i > 0 && (group === 3 ? n % 3 : n % 2) > 0;
+      emit(c, h.t, h.d * 0.8 * len(), up ? top : root, up ? 0.88 : 1.03);
+    });
   } else {
     // Walking: root on arrival, chord and scale steps between, then a step into the next chord
-    const step = density === 0 ? pulse * 2 : pulse;
-    const hits = placed(gridHits(step, c.s, c.e), c, step);
+    const hits = grid(density === 0 ? Math.min(bar, pulse * 2) : pulse);
     const tones = c.chord.iv.map((v) => mod12(c.chord.root + v));
     const goal = next.chord.rest ? root : near(next.chord.bass, root, lo, hi);
     let p = root;
@@ -1127,7 +1221,7 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
         p = q;
       }
       p = clamp(p, lo, hi + 2);
-      emit(c, h.t, h.d * 0.95 * len(), p, i % 2 ? 1.04 : 0.98);
+      emit(c, h.t, h.d * 0.95 * len(), p, bar === 4 && stepIn(h.t, bar, pulse) % 2 ? 1.04 : 0.98); // two and four lead in 4/4
       if (density === 2 && rand() < 0.35 && h.d >= 1 && i < hits.length - 1) emit(c, h.t + 0.5, 0.3, p, 0.72);
     });
   }
@@ -1147,6 +1241,12 @@ function melody(part, c, I, shift, ctx, emit, line) {
       const onPulse = Math.abs(t / pulse - Math.round(t / pulse)) < EPS;
       if (r() < (strong ? 0.9 : onPulse ? chance + 0.2 : chance)) line.rhythm.push(t);
     }
+    // An off-beat note leans on the beat before or after it, or the tune loses its footing
+    const all = new Set(line.rhythm);
+    line.rhythm = line.rhythm.filter((t) => {
+      const beat = Math.floor(t / pulse + EPS) * pulse;
+      return isOn(t, pulse) || all.has(beat) || all.has((beat + pulse) % (bar * 2));
+    });
     if (!line.rhythm.length) line.rhythm.push(0);
   }
   const r = line.rand;
@@ -1177,7 +1277,7 @@ function melody(part, c, I, shift, ctx, emit, line) {
 }
 
 function drums(part, ctx, emit, rand, raw) {
-  const { song, beat, total, bar, human } = ctx;
+  const { song, beat, total, bar, human, pulse } = ctx;
   const { density } = part;
   const feel = DRUMS[DRUM_FAMILY[song.beat]];
   const role = (piece) => (piece === 'kick' ? 'kick' : ['snare', 'rim', 'clap'].includes(piece) ? 'snare' : 'hat');
@@ -1193,7 +1293,7 @@ function drums(part, ctx, emit, rand, raw) {
   for (const [piece, pattern] of Object.entries(beat.kit)) {
     for (const h of patternHits(pattern, 0, total)) {
       const cym = piece === 'hat' || piece === 'ride';
-      if (density === 0 && cym && !Number.isInteger(h.t)) continue;
+      if (density === 0 && cym && !isOn(h.t, pulse)) continue;
       taken.add(`${role(piece)}${h.t}`);
       hit(piece, h.t, h.acc * (feel || !cym ? 1 : 0.78));
       if (density === 2 && piece === 'hat' && rand() < 0.4 && pattern[Math.round(h.t * 4 + 1) % pattern.length] === '.') hit('hat', h.t + 0.25);
