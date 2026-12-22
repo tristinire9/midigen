@@ -5,9 +5,11 @@ import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, ST
 import { generate, starterSong, newPart, setStyle, suggest, songKey, barOf, unitOf } from './engine.js';
 import { toMidi } from './midi.js';
 import { zip } from './zip.js';
+import { pedalNote } from './create.js';
 import { makePlayer } from './audio.js';
 import { $, esc, options, named, within, on, html, fileName, save } from './ui.js';
 import { fixPage } from './fixpage.js';
+import { bandPage } from './bandpage.js';
 
 const STORE = 'midigen-song';
 
@@ -24,8 +26,9 @@ let lastAt = 0;
 
 const opened = new Set(); // parts showing their extra settings
 let page = 'home';
-const player = makePlayer(() => (page === 'fix' && fixer.playing()) || result);
-const fixer = fixPage({ player, frame: () => { if (!player.playing) frame(); } });
+const player = makePlayer(() => pages[page]?.playing() || result);
+const still = { player, frame: () => { if (!player.playing) frame(); } };
+const pages = { fix: fixPage(still), band: bandPage(still) }; // the ones that open a file
 
 /** Every change goes through here: remembers it for undo, then redraws. */
 function change(fn, { tag = '', parts = true, text = true } = {}) {
@@ -76,7 +79,7 @@ function draw({ parts = true, text = true } = {}) {
   $('smooth').checked = song.pedal.smooth;
   $('ccPick').value = PEDAL_INPUTS.some((p) => p.cc === song.pedal.cc) ? song.pedal.cc : '';
   for (const id of ['cc', 'ccPick', 'on', 'off', 'smooth']) $(id).disabled = song.pedal.out === 'notes';
-  $('ccMsg').textContent = pedalNote();
+  $('ccMsg').textContent = pedalNote(song.pedal, result.parts);
 
   if (text) put($('text'), progressionText(song.chords, barOf(song.beat), unit));
   drawEditor(unit);
@@ -89,16 +92,6 @@ function draw({ parts = true, text = true } = {}) {
   drawStage(unit);
   if (parts) drawParts();
   try { localStorage.setItem(STORE, JSON.stringify(song)); } catch { /* private window: nothing kept */ }
-}
-
-const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
-function pedalNote() {
-  const { cc, on, off, out } = song.pedal;
-  const users = result.parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
-  if (!users) return 'No part has its pedal on. Turn it on under More in Parts.';
-  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
-  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
-  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
 }
 
 function drawEditor(unit) {
@@ -359,7 +352,7 @@ async function saveMidi(part) {
   say(await save(`${fileName(song.title)}${p ? `-${fileName(p.name)}` : ''}.mid`, toMidi(result, { onlyPart: part })));
 }
 on('export', 'click', () => {
-  if (page === 'fix') return fixer.save();
+  if (pages[page]) return pages[page].save();
   say(['', true]);
   $('exporter').showModal();
 });
@@ -378,26 +371,27 @@ function show(to) {
   const from = page;
   page = to;
   player.seek(0);
-  for (const id of ['home', 'create', 'fix']) $(id).hidden = id !== to;
+  for (const id of ['home', 'create', 'band', 'fix']) $(id).hidden = id !== to;
   // The bar only holds what the page can use
   for (const id of ['goHome', 'play', 'export']) $(id).hidden = to === 'home';
   for (const id of ['undo', 'redo']) $(id).hidden = to !== 'create';
   document.querySelector('.tempo').hidden = to !== 'create';
-  $('pageName').textContent = { home: '', create: 'Create', fix: 'Fix a MIDI' }[to];
-  if (to === 'fix') fixer.show();
+  $('pageName').textContent = { home: '', create: 'Create', band: 'Accompany', fix: 'Fix a MIDI' }[to];
+  pages[to]?.show();
   if (to === 'create') { $('play').disabled = $('export').disabled = false; drawStage(unitOf(song.beat)); }
-  if (to !== 'home') frame(); else if (from !== 'home') $(from === 'fix' ? 'goFix' : 'goCreate').focus({ preventScroll: true });
+  if (to !== 'home') frame(); else if (from !== 'home') $({ create: 'goCreate', band: 'goBand', fix: 'goFix' }[from]).focus({ preventScroll: true });
 }
 on('goHome', 'click', () => show('home'));
 on('goCreate', 'click', () => show('create'));
+on('goBand', 'click', () => show('band'));
 on('goFix', 'click', () => show('fix'));
 // Click away from an open Fine-tune panel to close it
 addEventListener('pointerdown', (e) => { for (const d of document.querySelectorAll('.pop[open]')) if (!d.contains(e.target)) d.open = false; });
 
 // ---- Playing
 function frame() {
-  if (page === 'fix') {
-    fixer.frame();
+  if (pages[page]) {
+    pages[page].frame();
     if (player.playing) requestAnimationFrame(frame);
     return;
   }
@@ -409,7 +403,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 function toggle() {
-  if (page === 'home' || (page === 'fix' && !fixer.playing())) return;
+  if (page === 'home' || (pages[page] && !pages[page].playing())) return;
   if (player.playing) player.stop(); else player.play();
   $('play').textContent = player.playing ? 'Stop' : 'Play';
   frame();

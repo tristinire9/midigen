@@ -24,6 +24,7 @@
   <h2>What would you like to do?</h2>
   <nav>
     <button id="goCreate" type="button"><b>Create</b><span>Type chords and get MIDI parts that sound played.</span></button>
+    <button id="goBand" type="button"><b>Accompany</b><span>Add a bass, strings or more to a MIDI file you have.</span></button>
     <button id="goFix" type="button"><b>Fix a MIDI</b><span>Tidy the timing, pedal and fades of a file you have.</span></button>
   </nav>
 </main>
@@ -65,6 +66,38 @@
     <section>
       <div class="line"><h2>Parts</h2><select id="add" aria-label="Add a part"></select></div>
       <div id="parts"></div>
+    </section>
+  </div>
+</main>
+
+<main id="band" hidden>
+  <section id="bDrop">
+    <h2>Drop the MIDI to go with here</h2>
+    <p>Midigen hears its chords, tune, touch and pedal, then writes parts to go with it.</p>
+    <div class="row"><button id="bChoose" type="button" class="main">Choose a file</button><button id="bExample" type="button">Try a piano example</button></div>
+    <p id="bDropMsg" class="msg" role="alert"></p>
+  </section>
+  <input id="bFile" type="file" accept=".mid,.midi,audio/midi" hidden>
+  <div id="bander" hidden>
+    <section class="feel" aria-label="What to go with">
+      <h2 id="bTitle"></h2>
+      <label>Go with <select id="bTemplate"></select></label>
+      <span class="grow"></span>
+      <button id="bAgain" type="button">Another file</button>
+    </section>
+    <section class="stage" aria-label="Your track and the new parts">
+      <div class="scroll" id="bScroll"><div id="bLane"><div id="bRoll"></div><div id="bHead"></div></div></div>
+    </section>
+    <section>
+      <div class="line"><h2>New parts</h2><select id="bAdd" aria-label="Add a part"></select></div>
+      <div id="bParts"></div>
+      <p id="bMsg" class="msg" role="status"></p>
+    </section>
+    <section>
+      <div class="line"><h2>Chords it heard</h2><button id="bHeard" type="button" class="quiet">Use what it heard</button></div>
+      <p id="bSays"></p>
+      <textarea id="bChords" rows="2" spellcheck="false" autocapitalize="off" aria-label="Chords, with bars split by |" title="Bars split by |   C:3 lasts 3 beats   NC is silence"></textarea>
+      <p>Put any wrong ones right, and the parts follow.</p>
     </section>
   </div>
 </main>

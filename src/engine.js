@@ -288,7 +288,9 @@ function makePart(part, ctx) {
     const line = I.drums ? 0 : clamp((n.p - mid) * PIANO.perSemitone, -6, 6);
     const late = I.drums && n.p === DRUM_NOTES.kick ? 0 : groove.late + (onPulse ? 0 : groove.off);
     const lean = ctx.drift(n.t) * BAND.driftMs * human;
-    const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + L.ms) + n.delay)), 0, length - 1);
+    // The beat is what the ear holds on to, so it strays less than what's between
+    const stray = onPulse && !I.drums ? clamp(L.ms, -10 * human, 10 * human) : L.ms;
+    const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + stray) + n.delay)), 0, length - 1);
     // Fingers come up by the chord change, so nothing old is caught by the next pedal press
     const end = n.c ? Math.min(tick(n.t + n.d), n.c.end) : Math.min(t + ms(60), length);
     const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
@@ -417,15 +419,21 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const { mood, beat, pulse, bar, human } = ctx;
   const { style, density } = part;
   const span = c.e - c.s;
+  // A bass note under a rolled chord starts the roll
+  const before = new Map();
+  const roots = [];
+  const under = (t, d, p, v) => roots.push([t, d, p, v]);
   // Fingers never land quite together: the top note leads and sings, the rest sit under it
   const roll = (list, t, d, v = 1, spread = mood.roll) => {
-    const gap = rand() < 0.3 ? spread : 0; // rolled now and then, not every time
-    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0; // and across the beat, not after it
+    // Rolled now and then, not every time. A roll leads up to the beat, so the top note, which
+    // carries the tune, lands on it. Starting there instead would leave the tune behind.
+    const across = rand() < 0.3 ? Math.min(60, spread * (list.length - 1)) : 0;
+    if (across) before.set(t, across);
     list.forEach((p, i) => {
       const top = i === list.length - 1 && i > 0;
-      const finger = (gauss(rand) * PIANO.chordMs - (top ? PIANO.topEarly : 0)) * human;
+      const finger = top ? clamp(gauss(rand) * PIANO.chordMs * 0.4 - PIANO.topEarly, -16, 0) * human : gauss(rand) * PIANO.chordMs * human;
       const weight = (top ? PIANO.topLoud : i ? 0 : PIANO.bassLoud) + gauss(rand) * 5 * human;
-      emit(c, t, d, p, v, i * gap - lead + clamp(finger, -22 * human, 22 * human), weight);
+      emit(c, t, d, p, v, (list.length > 1 ? i / (list.length - 1) - 1 : 0) * across + clamp(finger, -22 * human, 22 * human), weight);
     });
   };
   // How long a key stays down before the next one: sometimes short of it, sometimes past it
@@ -434,8 +442,9 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const some = (h, list) => (weak(h) && list.length > 2 && rand() < 0.4 * Math.min(1, human) ? list.slice(1) : list);
   const strum = (list, t, d, v) => {
     const gap = Math.max(7, mood.roll * 0.7) * (1 + gauss(rand) * 0.2 * human); // no two strokes at one speed
-    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0;
-    list.forEach((p, i) => emit(c, t, d, p, v, i * gap - lead + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
+    // The pick is on its way before the beat, so the top string lands on it either way
+    const start = list.at(-1) > list[0] ? -gap * (list.length - 1) : 0;
+    list.forEach((p, i) => emit(c, t, d, p, v, start + i * gap + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
   };
   const weak = (h) => !isOn(h.t, pulse);
   const drop = (h) => weak(h) && rand() < mood.skip;
@@ -447,16 +456,16 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const half = halfOf(bar, pulse);
   const grid = (step) => placed(gridHits(step, c.s, c.e, bar), c, step);
 
-  if (FINGERS[style]) FINGERS[style]({ part, c, notes, I, shift, ctx, emit, rand, line, roll, held, root, fifth, upper, half });
+  if (FINGERS[style]) FINGERS[style]({ part, c, notes, I, shift, ctx, emit, under, rand, line, roll, held, root, fifth, upper, half });
   else if (style === 'hold') {
     const hits = density ? grid(density === 1 ? bar : half) : [{ t: c.s, d: span, acc: 1 }];
     if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
     for (const h of hits) roll(notes, h.t, Math.min(h.d, c.e - h.t), h.acc);
-    if (c.chord.bass !== c.chord.root && I.left) emit(c, c.s, span, root);
+    if (c.chord.bass !== c.chord.root && I.left) under(c.s, span, root);
   } else if (style === 'pulse') {
     const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : Math.min(bar, pulse * 2);
     for (const h of grid(step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
-    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+    if (I.left) under(c.s, span * 0.95, root, 0.95);
   } else if (style === 'short') {
     // Off the string: about half of each step sounds, and never long enough to swell
     for (const h of grid(rate(density, pulse))) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
@@ -473,10 +482,10 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
         strum(up ? [...notes].reverse().slice(0, 4) : notes, h.t, d, up ? h.acc * 0.88 : h.acc);
       } else roll(some(h, notes), h.t, d, h.acc, mood.roll / 3);
     });
-    if (I.left && style === 'comp') emit(c, c.s, Math.min(span, bar) * 0.9, root, 0.95);
+    if (I.left && style === 'comp') under(c.s, Math.min(span, bar) * 0.9, root, 0.95);
   } else if (style === 'ballad') {
     // Left hand: root, then fifth halfway (on three in 3/4). Right hand: chord on the pulse, broken between
-    grid(half).forEach((h, i) => emit(c, h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
+    grid(half).forEach((h, i) => under(h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
     const seq = upper.length ? upper : notes;
     grid(rate(density, pulse)).forEach((h, i) => {
       const beatNo = Math.round(((h.t % bar) / pulse) * 100) / 100;
@@ -489,7 +498,7 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
     grid(step).forEach((h, i) => {
       const n = stepIn(h.t, bar, step);
       const low = i === 0 || n === 0 || (bar === 4 && n % 2 === 0);
-      if (low) emit(c, h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
+      if (low) under(h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
       else if (density || n === 1) roll(upper.length ? upper : notes, h.t, h.d * mood.legato, 0.88, mood.roll / 2);
     });
   } else {
@@ -515,16 +524,17 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
       last = p;
       emit(c, h.t, Math.min(held(h.d), c.e - h.t), p, weak(h) ? 0.95 : 1.02, 0, 0, true);
     });
-    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+    if (I.left) under(c.s, span * 0.95, root, 0.95);
   }
+  for (const [t, d, p, v] of roots) emit(c, t, d, p, v, -(before.get(t) ?? 0));
 }
 
 // Finger work. A beat at a time, so every figure starts on a beat whatever the time signature.
 const FINGERS = {
   // One soft touch of the chord, then single notes and pairs with room around them
-  light({ part, c, notes, I, ctx, emit, rand, roll, held, root, fifth, half }) {
+  light({ part, c, notes, I, ctx, emit, under, rand, roll, held, root, fifth, half }) {
     const { pulse, bar, mood } = ctx;
-    if (I.left) beatsOf(c, half).forEach((h, i) => isOn(h.t % bar, half) || !i ? emit(c, h.t, h.d, i % 2 ? fifth : root, i % 2 ? 0.7 : 0.82) : 0);
+    if (I.left) beatsOf(c, half).forEach((h, i) => isOn(h.t % bar, half) || !i ? under(h.t, h.d, i % 2 ? fifth : root, i % 2 ? 0.7 : 0.82) : 0);
     const order = notes.length > 3 ? [1, 3, 2, 3, 0, 2] : [0, 2, 1, 2];
     let k = part.id; // players of the same chord start from different notes
     beatsOf(c, pulse).forEach((b, i) => split(b, part.density && !I.slow ? 0.5 : pulse).forEach((h, j) => {
@@ -584,11 +594,11 @@ const FINGERS = {
   },
 
   // High, soft chord notes over a quiet bed: drops, pairs and little ripples
-  tinkle({ part, c, notes, I, shift, ctx, emit, rand, roll, root }) {
+  tinkle({ part, c, notes, I, shift, ctx, emit, under, rand, roll, root }) {
     const { pulse, bar, scale, myTurn, quickest } = ctx;
     const { density } = part;
     for (const h of split({ t: c.s, d: c.e - c.s }, bar)) {
-      if (I.left) emit(c, h.t, h.d, root, 0.8);
+      if (I.left) under(h.t, h.d, root, 0.8);
       if (!I.solo) roll(notes.slice(0, 3), h.t, h.d, 0.72);
     }
     const hi = Math.min(108, I.hi + shift + (I.pedal || !I.fade ? 12 : 5));

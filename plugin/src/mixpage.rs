@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// Room for the scroll bar, which is drawn over what it scrolls
-const BAR: f32 = 14.0;
+pub const BAR: f32 = 14.0;
 
 #[derive(Default)]
 pub struct MixPages {
@@ -27,7 +27,7 @@ pub struct MixPages {
     open: Option<String>,
 }
 
-fn soft(ui: &mut egui::Ui, text: impl Into<String>) {
+pub fn soft(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(Label::new(RichText::new(text).color(SOFT).size(14.0)).wrap());
 }
 
@@ -77,10 +77,10 @@ fn regions(ui: &mut egui::Ui, list: &[Region]) {
     });
 }
 
-fn choose(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, now: &str, list: &[Named]) -> Option<String> {
+pub fn choose(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, now: &str, list: &[Named]) -> Option<String> {
     let mut picked = None;
-    let shown = list.iter().find(|n| n.id == now).map_or("", |n| n.name.as_str());
-    ComboBox::from_id_salt(id).width(width).height(260.0).selected_text(shown).show_ui(ui, |ui| {
+    let shown = list.iter().find(|n| n.id == now).map_or(if now.is_empty() { "Pick one" } else { "Other" }, |n| n.name.as_str());
+    ComboBox::from_id_salt(id).width(width).height(260.0).truncate().selected_text(shown).show_ui(ui, |ui| {
         for n in list {
             if ui.selectable_label(n.id == now, &n.name).clicked() {
                 picked = Some(n.id.clone());

@@ -21,7 +21,7 @@ const PLAYER = {
 /** Where notes may belong within a beat, as shares of a quarter note. */
 export const GRIDS = { 8: [0, 0.5], 16: [0, 0.25, 0.5, 0.75], 3: [0, 1 / 3, 2 / 3], 6: [0, 1 / 6, 1 / 3, 0.5, 2 / 3, 5 / 6], 32: [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] };
 
-function nearest(t, ppq, points) {
+export function nearest(t, ppq, points) {
   const beat = Math.floor(t / ppq);
   const f = t / ppq - beat;
   let best = 1;
@@ -30,7 +30,7 @@ function nearest(t, ppq, points) {
 }
 
 // Compares each grid with chance: 0 is a perfect fit, 1 is no better than random
-function findGrid(times, ppq) {
+export function findGrid(times, ppq) {
   const score = (points) => {
     const size = ppq / points.length;
     return Math.sqrt(mean(times.map((t) => (t - nearest(t, ppq, points)) ** 2))) / (size / Math.sqrt(12));

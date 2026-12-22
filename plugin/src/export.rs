@@ -124,6 +124,7 @@ pub extern "system" fn GetPluginFactory() -> *mut c_void {
 }
 
 fn enter() -> bool {
+    crate::leave::stay_loaded();
     setup_logger::<Midigen>();
     setup_logger::<Ear>();
     true

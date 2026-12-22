@@ -6,6 +6,10 @@ import { fixBand, GRIDS } from './fix.js';
 import { describe } from './report.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
+import { createAbout, createStart, createSuggest, createRead, createPlay, createSave } from './create.js';
+import { fitSketch } from './fit.js';
+import { listen, chordText, useChords, describeListening } from './listen.js';
+import { accompany, lineFor, linesFor, LINES, MANNERS, FEELINGS, ACCOMPANISTS } from './accompany.js';
 import { mixPointers, mixRoles } from './mix.js';
 import { masterSteps, masterGoals } from './master.js';
 
@@ -14,6 +18,14 @@ const notes = (l) => l.map(([t, d, p, v]) => ({ t, d, p, v }));
 const cc = (l) => l.map(([t, n, v]) => ({ t, cc: n, v }));
 const flatNotes = (l) => l.map((n) => [n.t, n.d, n.p, n.v]);
 const flatCc = (l) => l.map((e) => [e.t, e.cc, e.v]);
+const clock = (tempos) => {
+  let k = 0;
+  return (t) => {
+    while (k && tempos[k].t > t) k--;
+    while (tempos[k + 1]?.t <= t) k++;
+    return (tempos[k]?.us ?? 500000) / PPQ / 1000;
+  };
+};
 
 export const about = () => JSON.stringify(Object.entries(INSTRUMENTS).map(([id, I]) => ({ id, name: I.name, pedal: !!I.pedal, fades: hasFades(id), shaped: hasFades(id) || !!I.bass || id === 'guitar' })));
 
@@ -21,12 +33,7 @@ export const about = () => JSON.stringify(Object.entries(INSTRUMENTS).map(([id, 
 export function fix(json) {
   const { length, bar, tempos, amount, grid, pedalIn, pedalOut, fadeCc, parts } = JSON.parse(json);
   const names = parts.map((p) => (INSTRUMENTS[p.inst] ? p.inst : guessInstrument({ channel: p.channel, program: null, name: p.name, notes: notes(p.notes) })));
-  let k = 0;
-  const msPerTick = (t) => {
-    while (k && tempos[k].t > t) k--;
-    while (tempos[k + 1]?.t <= t) k++;
-    return tempos[k].us / PPQ / 1000;
-  };
+  const msPerTick = clock(tempos);
   const done = fixBand(parts.map((p, i) => ({ notes: notes(p.notes), cc: cc(p.cc), inst: names[i], pedal: p.pedal, fades: p.fades, fadeCc, early: p.early })), {
     amount, pedal: true, grid: GRIDS[grid] ? grid : 'auto', pedalIn, pedalOut: { cc: pedalOut }, ppq: PPQ, length, msPerTick, bar,
   });
@@ -66,3 +73,39 @@ export const mix = (json) => mixPointers(json);
 export const master = (json) => masterSteps(json);
 export const roles = () => mixRoles();
 export const goals = () => masterGoals();
+
+// The Create page. The build can't pass exports on, so each is wrapped.
+export const choices = () => createAbout();
+export const start = (id) => createStart(id);
+export const suggest = (json) => createSuggest(json);
+export const read = (json) => createRead(json);
+export const play = (json) => createPlay(json);
+export const saveMade = (json) => createSave(json);
+export const fit = (json) => fitSketch(json);
+
+// The Accompany page: what a new part can be, what the track is, and the part itself
+const named = (table) => Object.entries(table).map(([id, v]) => ({ id, name: v.name }));
+export const accompanists = () => JSON.stringify({
+  moods: named(FEELINGS), styles: named(MANNERS),
+  instruments: ACCOMPANISTS.map((id) => ({ id, name: INSTRUMENTS[id].name, bass: !!INSTRUMENTS[id].bass, lines: linesFor(id).map((l) => ({ id: l, name: LINES[l] })) })),
+});
+
+// Chords that were typed stand in for the ones it heard. If they can't be read, says so and keeps to its own.
+function hear({ parts, bar, meter, length, pedalIn, chords }) {
+  const heard = listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn });
+  if (!chords?.trim()) return { heard, wrong: '' };
+  try { return { heard: useChords(heard, chords), wrong: '' }; } catch (e) { return { heard, wrong: e.message }; }
+}
+
+export function listenTo(json) {
+  const { heard, wrong } = hear(JSON.parse(json));
+  return JSON.stringify({ text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1 });
+}
+
+/** want: the part, as accompany() has it. others: notes of the other new parts, and whether one is a bass. */
+export function addPart(json) {
+  const ask = JSON.parse(json);
+  const { heard } = hear(ask);
+  const r = accompany(heard, ask.want, { msPerTick: clock(ask.tempos), fadeCc: ask.fadeCc, pedalOut: ask.pedalOut, others: ask.others.flatMap((o) => notes(o)), bass: ask.bass });
+  return JSON.stringify({ line: lineFor(ask.want), notes: flatNotes(r.notes), cc: flatCc(r.cc), says: r.says });
+}

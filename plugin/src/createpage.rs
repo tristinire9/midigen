@@ -1,0 +1,649 @@
+//! The Create page: chords into parts, played in time with the song.
+use crate::Settings;
+use crate::advice::Named;
+use crate::brain::{Job, Shared};
+use crate::create::{Chord, Choices, Made, Player, Sketch, Tune};
+use crate::mixpage::{BAR, choose, soft};
+use crate::edit::Edit;
+use crate::song::Part;
+use crate::window::{FIELD, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
+use crossbeam::channel::Sender;
+use egui::{self, Align, Align2, Color32, ComboBox, FontFamily, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Vec2, pos2};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const COLOURS: [Color32; 6] = [
+    Color32::from_rgb(0xff, 0x61, 0x76), Color32::from_rgb(0x7a, 0xa9, 0xff), Color32::from_rgb(0xf0, 0xae, 0x48),
+    Color32::from_rgb(0xb7, 0x97, 0xf5), Color32::from_rgb(0x4c, 0xc7, 0xcc), Color32::from_rgb(0xc9, 0xbf, 0xc3),
+];
+const STRENGTH: [(f32, &str); 4] = [(0.0, "Off"), (0.5, "Light"), (1.0, "Natural"), (1.5, "Strong")];
+const BUSY: [(u8, &str); 3] = [(0, "Sparse"), (1, "Medium"), (2, "Busy")];
+const OCTAVES: [(i32, &str); 5] = [(-2, "−2"), (-1, "−1"), (0, "Normal"), (1, "+1"), (2, "+2")];
+const GAPS: [(u32, &str); 4] = [(40, "40 ms, quick"), (90, "90 ms, connected"), (140, "140 ms, natural"), (220, "220 ms, dry")];
+const CHANGES: [(&str, &str); 3] = [("chord", "With each chord"), ("bar", "Every bar too"), ("half", "Every half bar too")];
+const SENDS: [(&str, &str); 2] = [("cc", "Pedal data"), ("notes", "Longer notes instead")];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Chords,
+    Parts,
+    Feel,
+    Pedal,
+    Song,
+}
+const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
+
+pub struct CreatePage {
+    settings: Arc<Settings>,
+    shared: Arc<Shared>,
+    jobs: Sender<Job>,
+    tab: Tab,
+    asked: bool,
+    /// The chord being edited
+    picked: usize,
+    /// The part whose details are open
+    open: Option<u32>,
+    /// Chords as they're being typed
+    typed: Option<String>,
+    takes: u32,
+    past: Vec<Sketch>,
+    future: Vec<Sketch>,
+    /// The sketch as last drawn, and when it last changed
+    last: Option<Sketch>,
+    at: Option<Instant>,
+}
+
+fn names<T>(list: &[T], of: impl Fn(&T) -> (&String, &String)) -> Vec<Named> {
+    list.iter().map(|x| { let (id, name) = of(x); Named { id: id.clone(), name: name.clone() } }).collect()
+}
+
+/// `pick`, for choices kept as text
+fn pick_text(ui: &mut egui::Ui, id: &str, width: f32, now: &mut String, list: &[(&'static str, &str)]) {
+    let mut n = list.iter().position(|x| x.0 == now.as_str()).unwrap_or(0);
+    let shown: Vec<_> = list.iter().enumerate().map(|(i, x)| (i, x.1)).collect();
+    pick(ui, id, width, &mut n, &shown);
+    if *now != list[n].0 {
+        *now = list[n].0.into();
+    }
+}
+
+fn plain(n: f64) -> String {
+    format!("{}", (n * 100.0).round() / 100.0)
+}
+
+/// A part with its instrument's usual settings
+fn fresh_part(c: &Choices, inst: &str, id: u32) -> Option<Player> {
+    let i = c.instruments.iter().find(|i| i.id == inst)?;
+    Some(Player { id, inst: i.id.clone(), style: i.style.clone(), density: 1, octave: 0, level: 100, pedal: i.pedal, mute: false, channel: 0 })
+}
+
+/// Swaps a part's instrument, keeping what still makes sense
+fn swap(c: &Choices, p: &mut Player, inst: &str) {
+    if let Some(new) = fresh_part(c, inst, p.id) {
+        let drums = |id: &str| c.instruments.iter().any(|i| i.id == id && i.drums);
+        let channel = if drums(&p.inst) == drums(inst) { p.channel } else { 0 };
+        *p = Player { level: p.level, density: p.density, mute: p.mute, channel, ..new };
+    }
+}
+
+/// Styles a held pedal would undo or smear, as in `src/engine.js`
+const DRY: [&str; 2] = ["short", "fancy"];
+
+fn restyle(c: &Choices, p: &mut Player, style: String) {
+    // The foot comes off for these, and can be put back under More
+    let dry = DRY.contains(&style.as_str());
+    if dry != DRY.contains(&p.style.as_str()) {
+        p.pedal = !dry && c.instruments.iter().any(|i| i.id == p.inst && i.pedal);
+    }
+    p.style = style;
+}
+
+impl CreatePage {
+    pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
+        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: 0, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, at: None }
+    }
+
+    /// Notices changes, whoever made them, so they can be undone. One drag of a slider is one step.
+    fn remember(&mut self, now: &Sketch) {
+        match &self.last {
+            Some(last) if last.same(now) => return,
+            Some(last) if last.tune.is_some() => {
+                if self.at.is_none_or(|t| t.elapsed() > Duration::from_millis(800)) {
+                    self.past.push(last.clone());
+                    if self.past.len() > 100 {
+                        self.past.remove(0);
+                    }
+                }
+                self.future.clear();
+                self.at = Some(Instant::now());
+            }
+            _ => {}
+        }
+        self.last = Some(now.clone());
+    }
+
+    fn step(&mut self, back: bool) {
+        let (from, to) = if back { (&mut self.past, &mut self.future) } else { (&mut self.future, &mut self.past) };
+        if let (Some(s), Some(last)) = (from.pop(), self.last.take()) {
+            to.push(last);
+            let mut real = self.settings.sketch.lock().unwrap();
+            *real = s;
+            real.touch();
+            self.last = Some(real.clone());
+            self.at = None;
+            self.typed = None;
+        }
+    }
+
+    fn ask_save(&self, title: &str, each: bool, only: Option<u32>) {
+        // Made here because Mac wants its windows started from this thread; waited for on another
+        let jobs = self.jobs.clone();
+        if each {
+            let chosen = rfd::AsyncFileDialog::new().pick_folder();
+            std::thread::spawn(move || pollster::block_on(chosen).map(|f| jobs.send(Job::SaveEach(f.path().into()))));
+        } else {
+            let name = title.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>().trim().replace(' ', "-").to_lowercase();
+            let chosen = rfd::AsyncFileDialog::new().add_filter("MIDI", &["mid"]).set_file_name(format!("{}.mid", if name.is_empty() { "midigen" } else { &name })).save_file();
+            std::thread::spawn(move || pollster::block_on(chosen).map(|f| jobs.send(Job::SaveMade(f.path().into(), only))));
+        }
+    }
+
+    /// Draws the page. Returns the page to go to, if any.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Page> {
+        let (mut back, mut step) = (None, None);
+        // Work on a copy, so the lock isn't held while drawing
+        let mut s = self.settings.sketch.lock().unwrap().clone();
+        self.remember(&s);
+        let was = s.clone();
+        let (choices, made, says) = {
+            let v = self.shared.view.lock().unwrap();
+            (v.choices.clone(), v.made.clone(), v.create_says.clone())
+        };
+        ui.horizontal(|ui| {
+            back = menu_button(ui).then_some(Page::Menu);
+            ui.label(bold("Create", 20.0));
+            ui.add_space(8.0);
+            ui.checkbox(&mut s.plays, "Play in the song").on_hover_text("Each part goes out on its own MIDI channel. See In your song.");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(bold("Save MIDI", 15.0), |ui| {
+                    let title = s.tune.as_ref().map_or("", |t| t.title.as_str());
+                    if ui.button("One file, a track per part").clicked() {
+                        self.ask_save(title, false, None);
+                        ui.close();
+                    }
+                    if ui.button("A file for each part").clicked() {
+                        self.ask_save(title, true, None);
+                        ui.close();
+                    }
+                });
+                if ui.add_enabled(!self.future.is_empty(), egui::Button::new("Redo")).clicked() {
+                    step = Some(false);
+                }
+                if ui.add_enabled(!self.past.is_empty(), egui::Button::new("Undo")).clicked() {
+                    step = Some(true);
+                }
+            });
+        });
+        let (Some(c), Some(tune)) = (choices, &mut s.tune) else {
+            if !self.asked && s.tune.is_none() {
+                self.asked = true;
+                let _ = self.jobs.send(Job::Start("lateNight".into()));
+            }
+            return back;
+        };
+        self.picked = self.picked.min(tune.chords.len().saturating_sub(1));
+
+        ui.horizontal(|ui| {
+            ui.label("Mood");
+            if let Some(m) = choose(ui, "mood", 110.0, &tune.mood, &c.moods) {
+                tune.mood = m;
+                self.takes = 0;
+            }
+            ui.label("Groove");
+            if let Some(g) = choose(ui, "groove", 140.0, &tune.groove, &names(&c.grooves, |g| (&g.id, &g.name))) {
+                tune.swing = c.grooves.iter().find(|x| x.id == g).map_or(50, |x| x.swing);
+                tune.groove = g;
+            }
+            ui.label("Beat");
+            if let Some(b) = choose(ui, "beat", 150.0, &tune.beat, &names(&c.beats, |b| (&b.id, &b.name))) {
+                // Chords keep their number of bars when the time signature changes
+                let bar = |id: &str| c.beats.iter().find(|x| x.id == id).map_or(4.0, |x| x.bar);
+                let k = bar(&b) / bar(&tune.beat);
+                tune.chords.iter_mut().for_each(|c| c.len *= k);
+                tune.beat = b;
+            }
+            if ui.button("New take").on_hover_text("Plays the same song a little differently").clicked() {
+                tune.seed = tune.seed.wrapping_add(1) % 1_000_000;
+            }
+        });
+        if let Some(m) = &made {
+            let start = (s.bar - 1).max(0) * self.shared.bar();
+            let now = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) * 960.0 - start as f64;
+            let head = (s.plays && now >= 0.0 && now < m.whole as f64).then(|| now % m.length.max(1) as f64);
+            stage(ui, tune, m, &mut self.picked, head);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tab, name) in TABS {
+                let on = self.tab == tab;
+                let b = egui::Button::new(RichText::new(name).color(if on { INK } else { SOFT })).fill(if on { FIELD } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, if on { SOFT } else { Color32::TRANSPARENT }));
+                if ui.add(b).clicked() {
+                    self.tab = tab;
+                }
+            }
+            if let Some(m) = &made {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let bar = 3840 * m.meter.0 / m.meter.1.max(1);
+                    let n = plain(m.length as f64 / bar as f64);
+                    soft(ui, format!("{}, {n} bar{}", m.key, if n == "1" { "" } else { "s" }));
+                });
+            }
+        });
+        ScrollArea::vertical().id_salt("create").auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - BAR);
+            if !says.is_empty() {
+                ui.add(Label::new(RichText::new(&says).color(if says.starts_with("Saved") || says.starts_with("Read") { SOFT } else { PINK })).wrap());
+            }
+            match self.tab {
+                Tab::Chords => self.chords(ui, tune, &c, made.as_deref()),
+                Tab::Parts => {
+                    let start = (s.bar - 1).max(0) * self.shared.bar();
+                    if self.parts(ui, tune, &c, made.as_deref(), start) {
+                        back = Some(Page::Edit);
+                    }
+                }
+                Tab::Feel => feel(ui, tune, &c),
+                Tab::Pedal => pedal(ui, tune, &c, made.as_deref()),
+                Tab::Song => song(ui, tune, &mut s.bar, &mut s.repeat, &self.shared, made.as_deref()),
+            }
+        });
+
+        if let Some(undo) = step {
+            self.step(undo);
+        } else if !s.same(&was) {
+            let real: &Mutex<Sketch> = &self.settings.sketch;
+            let mut real = real.lock().unwrap();
+            // Something else was asked for in the meantime, such as new chords: that stands
+            if real.rev == was.rev {
+                *real = s;
+                real.touch();
+            }
+        }
+        back
+    }
+
+    fn chords(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>) {
+        let beat = c.beats.iter().find(|b| b.id == tune.beat);
+        let (bar, unit) = beat.map_or((4.0, 1.0), |b| (b.bar, b.unit));
+        let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
+        let r = ui.add(TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)));
+        r.clone().on_hover_text("Bars split by |   % repeats   C:3 lasts 3 beats   NC is silence");
+        if r.changed() {
+            let _ = self.jobs.send(Job::Read(text.clone()));
+        }
+        self.typed = r.has_focus().then_some(text);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Suggest some").clicked() {
+                let _ = self.jobs.send(Job::Suggest(self.takes));
+                self.takes += 1;
+                self.picked = 0;
+            }
+            if let Some(id) = choose(ui, "starter", 150.0, "", &c.starters) {
+                let _ = self.jobs.send(Job::Start(id));
+                self.picked = 0;
+            }
+            soft(ui, "Start over from a sketch");
+        });
+        let Some(m) = made else { return };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            soft(ui, "Add");
+            for n in &m.palette {
+                if ui.button(n).clicked() {
+                    let at = (self.picked + 1).min(tune.chords.len());
+                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, nudge: 0.0 });
+                    self.picked = at;
+                }
+            }
+        });
+        ui.separator();
+        let i = self.picked;
+        let Some(chord) = tune.chords.get_mut(i) else { return };
+        ui.horizontal(|ui| {
+            ui.label("Chord");
+            ui.add(TextEdit::singleline(&mut chord.n).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
+            ui.label(if unit == 0.5 { "Eighths" } else { "Beats" });
+            let mut len = chord.len / unit;
+            if ui.add(egui::DragValue::new(&mut len).range(0.5..=64.0).speed(0.05).max_decimals(2)).changed() {
+                chord.len = ((len * 2.0).round() / 2.0 * unit).clamp(0.25, 64.0);
+            }
+            ui.label("Timing");
+            let mut n = (chord.nudge * 8.0).round() as i32;
+            ui.spacing_mut().slider_width = 90.0;
+            if ui.add_enabled(i > 0, Slider::new(&mut n, -4..=4).show_value(false)).changed() {
+                chord.nudge = n as f64 / 8.0;
+            }
+            let by = ["a 32nd", "a 16th", "a dotted 16th", "an eighth"];
+            soft(ui, if i == 0 { "Always on the beat".into() } else if n == 0 { "On the beat".to_string() } else { format!("{} {}", by[n.unsigned_abs() as usize - 1], if n < 0 { "early" } else { "late" }) });
+        });
+        ui.horizontal(|ui| {
+            let many = tune.chords.len();
+            if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
+                tune.chords.swap(i, i - 1);
+                self.picked = i - 1;
+            }
+            if ui.add_enabled(i + 1 < many, egui::Button::new("Move right")).clicked() {
+                tune.chords.swap(i, i + 1);
+                self.picked = i + 1;
+            }
+            if ui.button("Duplicate").clicked() {
+                tune.chords.insert(i + 1, tune.chords[i].clone());
+                self.picked = i + 1;
+            }
+            if ui.add_enabled(many > 1, egui::Button::new("Delete")).clicked() {
+                tune.chords.remove(i);
+            }
+            if m.chords.get(i).is_some_and(|c| !c.ok) {
+                ui.label(RichText::new("Can’t read it, so it’s silent").color(PINK));
+            }
+        });
+    }
+
+    fn parts(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, start: i32) -> bool {
+        let mut by_hand = None;
+        let instruments = names(&c.instruments, |i| (&i.id, &i.name));
+        let mut gone = None;
+        for (i, p) in tune.parts.iter_mut().enumerate() {
+            let Some(kind) = c.instruments.iter().find(|k| k.id == p.inst) else { continue };
+            let open = self.open == Some(p.id);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (area, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().rect_filled(area, 3.0, if p.mute { LINE } else { COLOURS[i % 6] });
+                if let Some(inst) = choose(ui, ("inst", p.id), 185.0, &p.inst, &instruments) {
+                    swap(c, p, &inst);
+                }
+                if let Some(style) = choose(ui, ("style", p.id), 225.0, &p.style, &kind.styles) {
+                    restyle(c, p, style);
+                }
+                let usual = made.and_then(|m| m.parts.iter().find(|x| x.id == p.id)).map_or(0, |x| x.channel);
+                ComboBox::from_id_salt(("channel", p.id)).width(74.0).height(240.0).selected_text(format!("Ch {}", if p.channel > 0 { p.channel } else { usual })).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p.channel, 0, "Usual");
+                    for n in 1..=16 {
+                        ui.selectable_value(&mut p.channel, n, format!("Ch {n}"));
+                    }
+                });
+                let mute = egui::Button::new("Mute").fill(if p.mute { RED } else { FIELD });
+                if ui.add(mute).clicked() {
+                    p.mute = !p.mute;
+                }
+                if ui.button(if open { "Less" } else { "More" }).clicked() {
+                    self.open = if open { None } else { Some(p.id) };
+                }
+            });
+            if open {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    pick(ui, ("density", p.id), 84.0, &mut p.density, &BUSY);
+                    if !kind.drums {
+                        ui.label("Octave");
+                        pick(ui, ("octave", p.id), 84.0, &mut p.octave, &OCTAVES);
+                    }
+                    ui.label("Level");
+                    ui.spacing_mut().slider_width = 80.0;
+                    ui.add(Slider::new(&mut p.level, 30..=140).step_by(5.0).suffix("%"));
+                    if !kind.drums {
+                        ui.checkbox(&mut p.pedal, "Pedal").on_hover_text("The sustain pedal, played with each chord");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    if ui.button("Save this part").clicked() {
+                        self.ask_save(&kind.name, false, Some(p.id));
+                    }
+                    let heard = made.and_then(|m| m.parts.iter().find(|x| x.id == p.id)).filter(|x| !x.mute);
+                    if ui.add_enabled(heard.is_some(), egui::Button::new("Edit by hand")).on_hover_text("Moves it to the Edit page, to change its notes and curves").clicked() && let Some(x) = heard {
+                        if self.hand_over(x, &p.inst, start) {
+                            by_hand = Some(p.id);
+                        }
+                    }
+                    if ui.button("Remove").clicked() {
+                        gone = Some(p.id);
+                    }
+                    if kind.fades {
+                        soft(ui, "Held notes swell and fade like its players’ do.");
+                    }
+                });
+            }
+        }
+        if let Some(id) = gone.filter(|_| tune.parts.len() > 1) {
+            tune.parts.retain(|p| p.id != id);
+        }
+        ui.horizontal(|ui| {
+            if tune.parts.len() < 12 && let Some(inst) = choose(ui, "add", 185.0, "", &instruments) {
+                let id = tune.parts.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                tune.parts.extend(fresh_part(c, &inst, id));
+            }
+            soft(ui, if tune.parts.len() < 12 { "Add a part" } else { "That’s as many parts as it can play" });
+        });
+        if let (Some(id), Some(m)) = (by_hand, made) {
+            // The others stay on the channels their instruments are listening to
+            for p in &mut tune.parts {
+                if p.id == id {
+                    (p.mute, p.channel) = (true, 0);
+                } else if let Some(x) = m.parts.iter().find(|x| x.id == p.id) {
+                    p.channel = x.channel;
+                }
+            }
+        }
+        by_hand.is_some()
+    }
+
+    /// Gives a made part to the Edit page, where it plays from now on
+    fn hand_over(&self, x: &crate::create::MadePart, inst: &str, start: i32) -> bool {
+        let on = self.shared.made_on();
+        let mut song = self.settings.song.lock().unwrap();
+        let taken = song.parts.iter().any(|p| p.channel == x.channel);
+        let Some(channel) = (if taken { song.free_channel(&on) } else { Some(x.channel) }) else { return false };
+        let notes = x.notes.iter().map(|n| [n[0] + start, n[1], n[2], n[3]]).collect();
+        let cc = x.cc.iter().map(|e| [e[0] + start, e[1], e[2]]).collect();
+        let part = Part { name: x.name.clone(), inst: inst.into(), edit: Some(Edit { notes, cc, on: true }), ..Part::new(channel) };
+        let bpm = self.shared.bpm().unwrap_or(120.0);
+        song.put(part, bpm);
+        self.shared.open_on.store(channel as u32, Ordering::Relaxed);
+        true
+    }
+}
+
+fn feel(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices) {
+    let six = c.beats.iter().any(|b| b.id == tune.beat && b.meter.1 == 8);
+    ui.spacing_mut().slider_width = 200.0;
+    egui::Grid::new("feel").num_columns(3).spacing(Vec2::new(14.0, 10.0)).show(ui, |ui| {
+        ui.label("Human feel");
+        ui.add(Slider::new(&mut tune.human, 0..=100).step_by(5.0));
+        soft(ui, match tune.human { 0 => "On the grid", 1..50 => "Tighter than real players", 50 => "Like the players it was measured from", _ => "Looser than real players" });
+        ui.end_row();
+        ui.label("Swing");
+        ui.add_enabled(!six, Slider::new(&mut tune.swing, 50..=72).suffix("%"));
+        soft(ui, if six { "Not in 6/8" } else if tune.swing == 50 { "Straight" } else { "Off-beats come late" });
+        ui.end_row();
+        ui.label("Key");
+        if let Some(k) = choose(ui, "key", 200.0, &tune.key, &c.keys) {
+            tune.key = k;
+        }
+        soft(ui, "For melodies, walking bass and suggestions");
+        ui.end_row();
+    });
+    ui.checkbox(&mut tune.colour, "Enrich plain chords to suit the mood");
+}
+
+fn number(ui: &mut egui::Ui, v: &mut u8, most: u8) {
+    ui.add(egui::DragValue::new(v).range(0..=most));
+}
+
+fn pedal(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>) {
+    let p = &mut tune.pedal;
+    egui::Grid::new("pedal").num_columns(4).spacing(Vec2::new(14.0, 8.0)).show(ui, |ui| {
+        ui.label("Sustain pedal");
+        pick_text(ui, "out", 185.0, &mut p.out, &SENDS);
+        ui.label("Changes");
+        pick_text(ui, "change", 160.0, &mut p.change, &CHANGES);
+        ui.end_row();
+        let on = p.out == "cc";
+        ui.label("Goes out on (CC)");
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(on, |ui| {
+                number(ui, &mut p.cc, 119);
+                if let Some(cc) = choose(ui, "ccPick", 130.0, &p.cc.to_string(), &c.pedals) {
+                    p.cc = cc.parse().unwrap_or(64);
+                }
+            });
+        });
+        ui.label("Back down after");
+        pick(ui, "gap", 160.0, &mut p.gap, &GAPS);
+        ui.end_row();
+        ui.label("Down and up values");
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(on, |ui| {
+                number(ui, &mut p.on, 127);
+                number(ui, &mut p.off, 127);
+            });
+        });
+        ui.label("");
+        ui.add_enabled_ui(on, |ui| ui.checkbox(&mut p.smooth, "Gradual movement"));
+        ui.end_row();
+        ui.label("Swells and fades");
+        pick(ui, "strength", 185.0, &mut tune.fades.amount, &STRENGTH);
+        ui.label("Go out on");
+        if let Some(cc) = choose(ui, "fadeCc", 160.0, &tune.fades.cc.to_string(), &c.fades) {
+            tune.fades.cc = cc.parse().unwrap_or(11);
+        }
+        ui.end_row();
+    });
+    if let Some(m) = made {
+        soft(ui, &m.pedal);
+    }
+    soft(ui, "Strings, brass, winds, pads and organ swell like their players. If you hear no change, try the mod wheel.");
+}
+
+fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, shared: &Shared, made: Option<&Made>) {
+    ui.horizontal(|ui| {
+        ui.label("Starts at bar");
+        ui.add(egui::DragValue::new(bar).range(1..=999));
+        if ui.button("Use the playhead").clicked() {
+            let beat = f64::from_bits(shared.beat.load(Ordering::Relaxed));
+            *bar = ((beat * 960.0 / shared.bar() as f64 + 0.001).floor() as i32 + 1).clamp(1, 999);
+        }
+        ui.add_space(8.0);
+        ui.label("Goes round");
+        let times = if *repeat == 1 { " time" } else { " times" };
+        ui.add(egui::DragValue::new(repeat).range(1..=64).suffix(times)).on_hover_text("Each time round is played a little differently.");
+        ui.add_space(8.0);
+        ui.label("Name");
+        ui.add(TextEdit::singleline(&mut tune.title).desired_width(150.0).margin(egui::Margin::symmetric(8, 6)));
+    });
+    let bpm = shared.bpm();
+    soft(ui, match bpm {
+        Some(b) if (b - tune.bpm).abs() > 12.0 => format!("It plays at your song’s {} BPM. This sketch was written for about {}.", plain(b), plain(tune.bpm)),
+        Some(b) => format!("It plays at your song’s {} BPM.", plain(b)),
+        None => "It plays at your song’s tempo.".into(),
+    });
+    if let Some(m) = made.filter(|m| m.meter != shared.meter()) {
+        let (a, b) = shared.meter();
+        ui.add(Label::new(RichText::new(format!("The beat is in {}/{} and your song is in {a}/{b}, so bars won’t line up. Pick another beat.", m.meter.0, m.meter.1)).color(PINK)).wrap());
+    }
+    ui.separator();
+    ui.label(bold("To hear it", 15.0));
+    soft(ui, "Midigen makes no sound itself. For each part, add an instrument track with the sound you want, set its input to Midigen on the part’s channel, and turn on its monitor button. Then press play.");
+    soft(ui, "To keep it, record onto those tracks and untick Play in the song. Or use Save MIDI and drag the file in.");
+    ui.checkbox(&mut tune.programs, "Suggest sounds in saved files");
+}
+
+/// The chords, and the notes under them
+fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Option<f64>) {
+    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0 + crate::window::spare() * 0.5), Sense::hover());
+    let paint = ui.painter().with_clip_rect(area);
+    let scale = area.width() / m.length.max(1) as f32;
+    let x = |t: i32| area.left() + t as f32 * scale;
+    for (i, (c, n)) in m.chords.iter().zip(&tune.chords).enumerate() {
+        let r = Rect::from_min_max(pos2(x(c.from), area.top()), pos2((x(c.to) - 2.0).max(x(c.from) + 1.0), area.top() + 30.0));
+        let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
+        if hit.clicked() {
+            *picked = i;
+        }
+        let fill = if i == *picked { RED } else if hit.hovered() { LINE } else { FIELD };
+        paint.rect_filled(r, 4.0, fill);
+        if !c.ok {
+            paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), egui::StrokeKind::Inside);
+        }
+        paint.with_clip_rect(r.shrink(2.0)).text(r.left_center() + Vec2::new(7.0, 0.0), Align2::LEFT_CENTER, &n.n, FontId::new(15.0, FontFamily::Name("bold".into())), if c.ok { INK } else { PINK });
+    }
+    let live = || m.parts.iter().enumerate().filter(|(_, p)| !p.mute);
+    let tuned = || live().filter(|(_, p)| !p.drums);
+    let once = |n: &&[i32; 4]| n[0] < m.length;
+    let all = || tuned().flat_map(|(_, p)| p.notes.iter().filter(once).map(|n| n[2]));
+    let (lo, hi) = (all().min().unwrap_or(48) - 1, all().max().unwrap_or(72) + 1);
+    let drums = live().any(|(_, p)| p.drums);
+    let feet = tuned().find(|(_, p)| !p.feet.is_empty());
+    let floor = area.bottom() - if feet.is_some() { 16.0 } else { 0.0 };
+    let roll = Rect::from_min_max(pos2(area.left(), area.top() + 35.0), pos2(area.right(), floor - if drums { 26.0 } else { 0.0 }));
+    let bar = (3840 * m.meter.0 / m.meter.1.max(1)).max(1);
+    for t in (0..m.length).step_by(bar as usize) {
+        paint.vline(x(t), roll.top()..=floor, Stroke::new(1.0, LINE));
+    }
+    let row = roll.height() / (hi - lo + 1).max(24) as f32;
+    let bright = |i: usize, v: i32| COLOURS[i % 6].gamma_multiply(0.4 + 0.6 * v as f32 / 127.0);
+    for (i, p) in live() {
+        for n in p.notes.iter().filter(once) {
+            let (from, to) = (x(n[0]), x(n[0] + n[1]).max(x(n[0]) + 2.0));
+            let r = if p.drums {
+                let at = [51, 46, 42, 44, 39, 38, 37, 36].iter().position(|k| *k == n[2]).unwrap_or(0) as f32;
+                Rect::from_min_size(pos2(from, roll.bottom() + 2.0 + at * 2.9), Vec2::new(3.0, 2.6))
+            } else {
+                let y = roll.top() + (hi - n[2]) as f32 * row;
+                Rect::from_min_max(pos2(from, y), pos2(to, y + (row - 0.5).max(3.0)))
+            };
+            paint.rect_filled(r, 1.0, bright(i, n[3]));
+        }
+    }
+    if let Some((_, p)) = feet {
+        // One foot: every pedalled part moves together, so one lane shows them all
+        let mut down = None;
+        for &[t, d] in p.feet.iter() {
+            if d == 1 {
+                down = Some(t);
+            } else if let Some(from) = down.take().filter(|f| *f < m.length) {
+                paint.rect_filled(Rect::from_min_max(pos2(x(from), floor + 3.0), pos2(x(t), area.bottom())), 2.0, SOFT);
+            }
+        }
+        paint.text(pos2(area.left() + 6.0, floor + 10.0), Align2::LEFT_CENTER, "Pedal", FontId::proportional(11.0), Color32::from_rgb(0x17, 0x14, 0x16));
+    }
+    if let Some(t) = head {
+        paint.vline(area.left() + t as f32 * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::Engine;
+
+    #[test]
+    fn parts_keep_what_makes_sense_when_they_change() {
+        let c = Engine::new().unwrap().choices().unwrap();
+        let mut p = fresh_part(&c, "piano", 3).unwrap();
+        (p.level, p.channel) = (80, 5);
+        assert!(p.pedal);
+        for style in DRY {
+            restyle(&c, &mut p, style.into());
+            assert!(!p.pedal, "{style} notes come with the foot off");
+            restyle(&c, &mut p, "ballad".into());
+            assert!(p.pedal);
+        }
+        swap(&c, &mut p, "strings");
+        assert_eq!((p.id, p.style.as_str(), p.level, p.channel, p.pedal), (3, "hold", 80, 5, false));
+        swap(&c, &mut p, "drums");
+        assert_eq!((p.style.as_str(), p.channel), ("kit", 0));
+    }
+}

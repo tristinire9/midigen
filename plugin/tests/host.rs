@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
-use vst3::{Class, ComPtr, ComWrapper, Interface};
+use vst3::{Class, ComPtr, ComWrapper};
 
 #[derive(Default)]
 struct Events(RefCell<Vec<Event>>);
@@ -420,6 +420,136 @@ fn hears_a_band_then_plays_it_back_tighter() {
     assert_eq!(notes(&again), notes(&song));
 }
 
+#[test]
+fn plays_a_sketch_from_the_create_page() {
+    use midigen_plugin::{brain::Engine, create::Sketch};
+    let h = Daw::new();
+    let e = Engine::new().unwrap();
+    let mut tune = e.start("lateNight").unwrap();
+    tune.chords.truncate(4);
+    let made = e.make(&tune, BPM, 1, &[]).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("sketch").is_some()).expect("the sketch is saved");
+    fields["sketch"] = serde_json::to_string(&Sketch { tune: Some(tune), bar: 2, ..Default::default() }).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    // It learns the song's tempo, then makes the music on its own thread
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        h.play(&vec![], 0.0, 0.1, false);
+        std::thread::sleep(Duration::from_millis(400));
+        let got = h.play(&vec![], 0.0, 21.0, true);
+        if !got.is_empty() {
+            break got;
+        }
+        assert!(Instant::now() < until, "never played");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    let ons: Vec<_> = got.iter().filter(|e| matches!(e.2, Midi::On(..))).collect();
+    assert_eq!(ons.len(), made.parts.iter().map(|p| p.notes.len()).sum::<usize>());
+    assert!(ons[0].0 >= 3.99, "it waits for bar 2");
+    assert_eq!(ons.iter().map(|e| e.1).collect::<std::collections::BTreeSet<_>>(), [0, 1, 2].into());
+    assert!(got.iter().filter(|e| e.1 == 0 && matches!(e.2, Midi::Cc(64, 127))).count() >= 4, "the piano is pedalled");
+    assert!(got.iter().filter(|e| e.1 == 2 && matches!(e.2, Midi::Cc(11, _))).count() > 20, "the pad swells");
+}
+
+#[test]
+fn a_part_changed_by_hand_plays_instead_of_its_track() {
+    use midigen_plugin::{edit::{Edit, Lane, Shape}, song::{Part, Song}};
+    let h = Daw::new();
+    let mut edit = Edit { notes: vec![[0, 900, 62, 80], [960, 900, 65, 90], [3840, 1900, 69, 100]], cc: vec![], on: true };
+    edit.shape_each(Lane { number: 11, rest: 100, most: 127 }, &[(3840, 5740)], Shape::Arch, 1.0);
+    edit.foot(Lane { number: 64, rest: 0, most: 127 }, 0, 1900, true);
+    let mut song = Song::default();
+    song.put(Part { inst: "strings".into(), edit: Some(edit), ..Part::new(1) }, BPM);
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    h.turn("Play", 0.0); // it plays even while the rest is Original
+    // The track it came from plays too, and mustn't be heard as well
+    let track: Line = vec![(0.0, 0, Midi::On(40, 90)), (2.0, 0, Midi::Off(40))];
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        std::thread::sleep(Duration::from_millis(300));
+        h.play(&vec![], 0.0, 0.1, false);
+        let got = h.play(&track, 0.0, 8.0, true);
+        if got.iter().any(|e| matches!(e.2, Midi::On(62, _))) {
+            break got;
+        }
+        assert!(Instant::now() < until, "never played");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    let ons: Vec<_> = got.iter().filter_map(|e| if let Midi::On(p, v) = e.2 { Some(((e.0 * 100.0).round() / 100.0, p, v)) } else { None }).collect();
+    assert_eq!(ons, [(0.0, 62, 80), (1.0, 65, 90), (4.0, 69, 100)]);
+    assert!(got.iter().any(|e| matches!(e.2, Midi::Cc(11, v) if v > 120)) && got.iter().any(|e| e.2 == Midi::Cc(64, 127)));
+}
+
+#[test]
+fn closes_at_once_even_while_it_is_working() {
+    use midigen_plugin::song::{Part, Song};
+    let h = Daw::new();
+    let notes = (0..30000).map(|i| [i * 240, 200, 40 + i % 40, 80]).collect();
+    let song = Song { parts: vec![Part { notes, ..Part::new(1) }], heard: vec![(0, 7_200_000)], ..Default::default() };
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    std::thread::sleep(Duration::from_millis(300)); // now it's repairing half an hour of music
+    let from = Instant::now();
+    drop(h);
+    assert!(from.elapsed() < Duration::from_secs(2), "took {:?}", from.elapsed());
+}
+
+#[test]
+fn the_window_can_be_resized() {
+    let h = Daw::new();
+    unsafe {
+        let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
+        assert_eq!(view.canResize(), kResultOk);
+        let mut r: ViewRect = std::mem::zeroed();
+        assert_eq!(view.getSize(&mut r), kResultOk);
+        assert_eq!((r.right - r.left, r.bottom - r.top), (760, 540));
+    }
+}
+
+#[test]
+fn writes_a_bass_to_go_with_a_track() {
+    use midigen_plugin::{accompany::Recipe, edit::Edit, song::{Part, Song}};
+    let h = Daw::new();
+    // The piano has been heard already, and the user has just asked for a bass
+    let mut piano = Part { inst: "piano".into(), ..Part::new(1) };
+    for (b, chord) in [[48, 60, 64, 67], [45, 60, 64, 69], [41, 60, 65, 69], [43, 59, 62, 67]].iter().enumerate() {
+        piano.notes.extend((0..4).flat_map(|k| chord.map(|p| [(b as i32 * 4 + k) * 960, 900, p, 75])));
+    }
+    let mut song = Song { parts: vec![piano], heard: vec![(0, 15360)], template: 1, ..Default::default() };
+    song.put(Part { inst: "bass".into(), edit: Some(Edit { on: true, ..Default::default() }), recipe: Some(Recipe::new("bass")), ..Part::new(2) }, BPM);
+    let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
+    let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("song").is_some()).unwrap();
+    fields["song"] = serde_json::to_string(&song).unwrap().into();
+    h.restore(state.to_string().as_bytes());
+    h.on();
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut got = loop {
+        std::thread::sleep(Duration::from_millis(400));
+        h.play(&vec![], 0.0, 0.1, false);
+        let got = h.play(&vec![], 0.0, 16.0, true);
+        if got.iter().any(|e| e.1 == 1 && matches!(e.2, Midi::On(..))) {
+            break got;
+        }
+        assert!(Instant::now() < until, "never written");
+    };
+    got.extend(h.play(&vec![], 0.0, 0.1, false));
+    check_nothing_hangs(&got);
+    for (b, root) in [0, 9, 5, 7].iter().enumerate() {
+        let first = got.iter().find_map(|e| if let (1, Midi::On(p, _)) = (e.1, e.2) { ((e.0 - b as f64 * 4.0).abs() < 0.2).then_some(p) } else { None });
+        assert_eq!(first.map(|p| p % 12), Some(*root), "bar {}", b + 1);
+    }
+}
+
 /// Studio One's side of a channel: a component handler that also answers questions about it
 #[repr(C)]
 struct Channel {
@@ -543,11 +673,201 @@ fn midigen_mix_passes_sound_through_and_asks_about_its_channel() {
     assert_eq!(other.state(), d.state());
 }
 
+/// A DAW's window on Windows: it takes the size the plug-in gives, and a new one only when asked
+#[cfg(windows)]
+mod desktop {
+    use super::*;
+    pub type Handle = *mut c_void;
+    #[repr(C)]
+    pub struct Message(pub Handle, pub u32, usize, isize, u32, [i32; 2], u32);
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn SetProcessDPIAware() -> i32;
+        pub fn GetDpiForSystem() -> u32;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Handle, menu: Handle, module: Handle, with: Handle) -> Handle;
+        fn SetWindowPos(w: Handle, after: Handle, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn GetClientRect(w: Handle, r: *mut [i32; 4]) -> i32;
+        pub fn GetWindow(w: Handle, which: u32) -> Handle;
+        fn PeekMessageW(m: *mut Message, w: Handle, from: u32, to: u32, remove: u32) -> i32;
+        fn TranslateMessage(m: *const Message) -> i32;
+        fn DispatchMessageW(m: *const Message) -> isize;
+        fn PostMessageW(w: Handle, what: u32, keys: usize, at: isize) -> i32;
+        pub fn DestroyWindow(w: Handle) -> i32;
+    }
+
+    pub fn open(w: i32, h: i32) -> Handle {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let none = std::ptr::null_mut();
+        // A plain visible popup that doesn't draw over what's inside it
+        unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0x9200_0000, 0, 0, w, h, none, none, none, none) }
+    }
+    pub fn size(w: Handle) -> (i32, i32) {
+        let mut r = [0; 4];
+        unsafe { GetClientRect(w, &mut r) };
+        (r[2], r[3])
+    }
+    /// Runs the window for a while. Returns how often `child` drew, and how much of the time was spent on messages.
+    pub fn run(child: Handle, seconds: f64) -> (u32, f64) {
+        let (from, mut busy, mut drawn) = (Instant::now(), Duration::ZERO, 0);
+        while from.elapsed().as_secs_f64() < seconds {
+            let mut m: Message = unsafe { std::mem::zeroed() };
+            if unsafe { PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, 1) } == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let start = Instant::now();
+            unsafe {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            busy += start.elapsed();
+            drawn += (m.0 == child && m.1 == 0x000f) as u32;
+        }
+        (drawn, busy.as_secs_f64() / seconds)
+    }
+
+    /// Clicks a place in the window, given as if the display weren't scaled
+    pub fn click(child: Handle, x: u32, y: u32) {
+        let at = unsafe { (x * GetDpiForSystem() / 96) | ((y * GetDpiForSystem() / 96) << 16) } as isize;
+        for (what, keys) in [(0x200, 0), (0x201, 1), (0x202, 0)] {
+            unsafe { PostMessageW(child, what, keys, at) };
+            run(child, 0.3);
+        }
+    }
+
+    pub struct Frame(pub Handle);
+    impl Class for Frame {
+        type Interfaces = (IPlugFrame,);
+    }
+    impl IPlugFrameTrait for Frame {
+        unsafe fn resizeView(&self, view: *mut IPlugView, r: *mut ViewRect) -> tresult {
+            unsafe {
+                SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, (*r).right - (*r).left, (*r).bottom - (*r).top, 0x16);
+                vst3::ComRef::from_raw(view).unwrap().onSize(r)
+            }
+        }
+    }
+}
+
+/// Needs a real graphics driver, which build machines don't have. Set the display to 125% or so first.
+#[cfg(windows)]
+#[test]
+#[ignore = "opens a window"]
+fn fits_its_window_and_leaves_the_host_time() {
+    use desktop::*;
+    let h = Daw::new();
+    unsafe {
+        SetProcessDPIAware();
+        for time in 0..2 {
+            let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
+            let mut r: ViewRect = std::mem::zeroed();
+            view.getSize(&mut r);
+            let window = open(r.right, r.bottom);
+            let frame = ComWrapper::new(Frame(window)).to_com_ptr::<IPlugFrame>().unwrap();
+            view.setFrame(frame.as_ptr());
+            assert_eq!(view.attached(window, kPlatformTypeHWND), kResultOk);
+            let child = GetWindow(window, 5);
+            run(child, 3.0);
+            let (outer, inner) = (size(window), size(child));
+            let (drawn, busy) = run(child, 3.0);
+            println!("opening {time}: scale {}%, first told {}x{}, host {outer:?}, plug-in {inner:?}, {:.0} frames/s, {:.0}% busy", GetDpiForSystem() * 100 / 96, r.right, r.bottom, drawn as f64 / 3.0, busy * 100.0);
+            // The same with the chords box on the Create page in use, where a cursor could blink
+            click(child, 200, 200);
+            click(child, 300, 330);
+            run(child, 1.0);
+            let (typing, _) = run(child, 3.0);
+            println!("with a text box in use, {:.0} frames/s", typing as f64 / 3.0);
+            let from = Instant::now();
+            view.setFrame(std::ptr::null_mut());
+            view.removed();
+            let closed = from.elapsed();
+            DestroyWindow(window);
+            println!("closed in {closed:?}, then the host's own window in {:?}", from.elapsed() - closed);
+            if std::env::var("LOOK").is_err() {
+                assert_eq!(outer, inner, "the host cuts the window off");
+                assert!(drawn < 45, "drew {drawn} times in 3 seconds");
+                assert!(typing < 45, "drew {typing} times in 3 seconds with a text box in use");
+            }
+        }
+    }
+}
+
+/// A DAW's window on Linux: it resizes when asked, and lends the plug-in its main thread
+#[cfg(target_os = "linux")]
+struct Frame {
+    x: x11rb::rust_connection::RustConnection,
+    window: u32,
+    handlers: RefCell<Vec<(ComPtr<Linux::IEventHandler>, i32)>>,
+}
+#[cfg(target_os = "linux")]
+impl Class for Frame {
+    type Interfaces = (IPlugFrame, Linux::IRunLoop);
+}
+#[cfg(target_os = "linux")]
+impl IPlugFrameTrait for Frame {
+    unsafe fn resizeView(&self, view: *mut IPlugView, r: *mut ViewRect) -> tresult {
+        use x11rb::{connection::Connection, protocol::xproto::*};
+        unsafe {
+            let size = ConfigureWindowAux::new().width(((*r).right - (*r).left) as u32).height(((*r).bottom - (*r).top) as u32);
+            self.x.configure_window(self.window, &size).unwrap();
+            self.x.flush().unwrap();
+            vst3::ComRef::from_raw(view).unwrap().onSize(r)
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+impl Linux::IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, h: *mut Linux::IEventHandler, fd: i32) -> tresult {
+        self.handlers.borrow_mut().push((unsafe { vst3::ComRef::from_raw(h) }.unwrap().to_com_ptr(), fd));
+        kResultOk
+    }
+    unsafe fn unregisterEventHandler(&self, h: *mut Linux::IEventHandler) -> tresult {
+        self.handlers.borrow_mut().retain(|x| x.0.as_ptr() != h);
+        kResultOk
+    }
+    unsafe fn registerTimer(&self, _: *mut Linux::ITimerHandler, _: u64) -> tresult {
+        kResultFalse
+    }
+    unsafe fn unregisterTimer(&self, _: *mut Linux::ITimerHandler) -> tresult {
+        kResultFalse
+    }
+}
+#[cfg(target_os = "linux")]
+impl Frame {
+    fn open(view: &ComPtr<IPlugView>) -> ComWrapper<Self> {
+        use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
+        let (x, n) = x11rb::connect(None).unwrap();
+        let window = x.generate_id().unwrap();
+        let mut r: ViewRect = unsafe { std::mem::zeroed() };
+        unsafe { view.getSize(&mut r) };
+        x.create_window(0, window, x.setup().roots[n].root, 0, 0, r.right as u16, r.bottom as u16, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        x.map_window(window).unwrap();
+        x.sync().unwrap();
+        let frame = ComWrapper::new(Self { x, window, handlers: RefCell::default() });
+        unsafe {
+            view.setFrame(frame.to_com_ptr::<IPlugFrame>().unwrap().as_ptr());
+            assert_eq!(view.attached(window as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
+        }
+        frame
+    }
+    /// Sleeps, answering the plug-in meanwhile
+    fn rest(&self, ms: u64) {
+        use Linux::IEventHandlerTrait;
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            // The plug-in only looks whether there's anything to read, so it can be asked at any time
+            for (h, fd) in self.handlers.borrow().clone() {
+                unsafe { h.onFDIsSet(fd) };
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "opens a window"]
 fn mix_window() {
-    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
     // A little band, with a few things wrong in it
     let noise = |t: f64| ((t * 91234.5).sin() * 43758.5453).fract();
     let hit = move |t: f64, every: f64, fall: f64| (-(t % every) * fall).exp();
@@ -557,22 +877,17 @@ fn mix_window() {
     let kick = move |t: f64| (t * 360.0).sin() * hit(t, 0.5, 14.0) * 0.9;
     let tracks: Vec<_> = [("Lead Vocal", true), ("Rhythm Gtr", true), ("Bass", false), ("Kick", false)].into_iter().map(|(n, s)| listen(n, false, s, 1.0).0).collect();
     let main = listen("Main", true, false, 1.0).0;
-    let (x, n) = x11rb::connect(None).unwrap();
-    let id = x.generate_id().unwrap();
-    x.create_window(0, id, x.setup().roots[n].root, 0, 0, 760, 540, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
-    x.map_window(id).unwrap();
-    x.sync().unwrap();
+    let view = unsafe { ComPtr::from_raw(main.edit.createView(ViewType::kEditor)) }.unwrap();
+    let frame = Frame::open(&view);
     let dir = std::env::var("SHOTS").unwrap_or(".".into());
     let shoot = |name: &str| {
-        std::thread::sleep(Duration::from_millis(2500));
+        frame.rest(2500);
         assert!(std::process::Command::new("import").args(["-window", "root", &format!("{dir}/{name}.png")]).status().unwrap().success());
     };
     let click = |x: i32, y: i32| {
         std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
     };
     unsafe {
-        let view = ComPtr::from_raw(main.edit.createView(ViewType::kEditor)).unwrap();
-        assert_eq!(view.attached(id as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
         shoot("m1-menu");
         click(280, 240);
         shoot("m2-mix-empty");
@@ -583,7 +898,7 @@ fn mix_window() {
         main.sound(24.0, move |t| (vocal(t) + guitar(t) + bass(t) + kick(t)) * 0.8);
         shoot("m3-mix");
         click(45, 30);
-        std::thread::sleep(Duration::from_millis(500));
+        frame.rest(500);
         click(490, 240);
         shoot("m4-master");
         click(32, 145);
@@ -596,26 +911,16 @@ fn mix_window() {
 #[test]
 #[ignore = "opens a window"]
 fn window() {
-    use x11rb::{connection::Connection, protocol::xproto::*, wrapper::ConnectionExt as _};
     let h = Daw::new();
     h.on();
-    let (x, n) = x11rb::connect(None).unwrap();
-    let screen = &x.setup().roots[n];
-    let id = x.generate_id().unwrap();
-    x.create_window(0, id, screen.root, 0, 0, 760, 540, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
-    x.map_window(id).unwrap();
-    x.sync().unwrap();
+    let view = unsafe { ComPtr::from_raw(h.edit.createView(ViewType::kEditor)) }.unwrap();
+    let frame = Frame::open(&view);
     let shoot = |name: &str| {
-        std::thread::sleep(Duration::from_millis(1200));
+        frame.rest(1200);
         assert!(std::process::Command::new("import").args(["-window", "root", name]).status().unwrap().success());
     };
     let dir = std::env::var("SHOTS").unwrap_or(".".into());
     unsafe {
-        let view = ComPtr::from_raw(h.edit.createView(ViewType::kEditor)).unwrap();
-        let mut r: ViewRect = std::mem::zeroed();
-        view.getSize(&mut r);
-        println!("size {} x {}", r.right - r.left, r.bottom - r.top);
-        assert_eq!(view.attached(id as usize as *mut c_void, kPlatformTypeX11EmbedWindowID), kResultOk);
         shoot(&format!("{dir}/w1.png"));
         h.play(&song(), 0.0, 16.5, true);
         h.wait(3);
@@ -624,13 +929,25 @@ fn window() {
             std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
         };
         for (i, at) in std::env::var("CLICKS").unwrap_or_default().split_whitespace().enumerate() {
-            let (a, b) = at.split_once(',').unwrap();
-            click(a.parse().unwrap(), b.parse().unwrap());
+            // "x,y" clicks, "x,y>x,y" drags
+            let point = |p: &str| { let (a, b) = p.split_once(',').unwrap(); (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap()) };
+            if let Some((a, b)) = at.split_once('>') {
+                let ((x, y), (u, v)) = (point(a), point(b));
+                let mut args = vec!["mousemove".to_string(), x.to_string(), y.to_string(), "sleep".into(), "0.2".into(), "mousedown".into(), "1".into()];
+                for k in 1..=12 {
+                    args.extend(["mousemove".into(), (x + (u - x) * k / 12).to_string(), (y + (v - y) * k / 12).to_string(), "sleep".into(), "0.05".into()]);
+                }
+                args.extend(["mouseup".into(), "1".into()]);
+                std::process::Command::new("xdotool").args(&args).status().unwrap();
+            } else {
+                let (x, y) = point(at);
+                click(x, y);
+            }
             std::thread::sleep(Duration::from_millis(200));
-            h.play(&vec![], 0.0, 0.1, false);
+            println!("{at}: {:?}", h.play(&vec![], 0.0, 1.0, false));
             shoot(&format!("{dir}/w{}.png", i + 3));
         }
         view.removed();
     }
-    let _ = <IPlugView as Interface>::IID;
+    let _ = <IPlugView as vst3::Interface>::IID;
 }

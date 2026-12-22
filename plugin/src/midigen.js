@@ -982,7 +982,9 @@ function makePart(part, ctx) {
     const line = I.drums ? 0 : clamp((n.p - mid) * PIANO.perSemitone, -6, 6);
     const late = I.drums && n.p === DRUM_NOTES.kick ? 0 : groove.late + (onPulse ? 0 : groove.off);
     const lean = ctx.drift(n.t) * BAND.driftMs * human;
-    const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + L.ms) + n.delay)), 0, length - 1);
+    // The beat is what the ear holds on to, so it strays less than what's between
+    const stray = onPulse && !I.drums ? clamp(L.ms, -10 * human, 10 * human) : L.ms;
+    const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + stray) + n.delay)), 0, length - 1);
     // Fingers come up by the chord change, so nothing old is caught by the next pedal press
     const end = n.c ? Math.min(tick(n.t + n.d), n.c.end) : Math.min(t + ms(60), length);
     const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
@@ -1111,15 +1113,21 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const { mood, beat, pulse, bar, human } = ctx;
   const { style, density } = part;
   const span = c.e - c.s;
+  // A bass note under a rolled chord starts the roll
+  const before = new Map();
+  const roots = [];
+  const under = (t, d, p, v) => roots.push([t, d, p, v]);
   // Fingers never land quite together: the top note leads and sings, the rest sit under it
   const roll = (list, t, d, v = 1, spread = mood.roll) => {
-    const gap = rand() < 0.3 ? spread : 0; // rolled now and then, not every time
-    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0; // and across the beat, not after it
+    // Rolled now and then, not every time. A roll leads up to the beat, so the top note, which
+    // carries the tune, lands on it. Starting there instead would leave the tune behind.
+    const across = rand() < 0.3 ? Math.min(60, spread * (list.length - 1)) : 0;
+    if (across) before.set(t, across);
     list.forEach((p, i) => {
       const top = i === list.length - 1 && i > 0;
-      const finger = (gauss(rand) * PIANO.chordMs - (top ? PIANO.topEarly : 0)) * human;
+      const finger = top ? clamp(gauss(rand) * PIANO.chordMs * 0.4 - PIANO.topEarly, -16, 0) * human : gauss(rand) * PIANO.chordMs * human;
       const weight = (top ? PIANO.topLoud : i ? 0 : PIANO.bassLoud) + gauss(rand) * 5 * human;
-      emit(c, t, d, p, v, i * gap - lead + clamp(finger, -22 * human, 22 * human), weight);
+      emit(c, t, d, p, v, (list.length > 1 ? i / (list.length - 1) - 1 : 0) * across + clamp(finger, -22 * human, 22 * human), weight);
     });
   };
   // How long a key stays down before the next one: sometimes short of it, sometimes past it
@@ -1128,8 +1136,9 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const some = (h, list) => (weak(h) && list.length > 2 && rand() < 0.4 * Math.min(1, human) ? list.slice(1) : list);
   const strum = (list, t, d, v) => {
     const gap = Math.max(7, mood.roll * 0.7) * (1 + gauss(rand) * 0.2 * human); // no two strokes at one speed
-    const lead = t > EPS ? (gap * (list.length - 1)) / 2 : 0;
-    list.forEach((p, i) => emit(c, t, d, p, v, i * gap - lead + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
+    // The pick is on its way before the beat, so the top string lands on it either way
+    const start = list.at(-1) > list[0] ? -gap * (list.length - 1) : 0;
+    list.forEach((p, i) => emit(c, t, d, p, v, start + i * gap + gauss(rand) * 1.5 * human, gauss(rand) * 4 * human - i));
   };
   const weak = (h) => !isOn(h.t, pulse);
   const drop = (h) => weak(h) && rand() < mood.skip;
@@ -1141,16 +1150,16 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   const half = halfOf(bar, pulse);
   const grid = (step) => placed(gridHits(step, c.s, c.e, bar), c, step);
 
-  if (FINGERS[style]) FINGERS[style]({ part, c, notes, I, shift, ctx, emit, rand, line, roll, held, root, fifth, upper, half });
+  if (FINGERS[style]) FINGERS[style]({ part, c, notes, I, shift, ctx, emit, under, rand, line, roll, held, root, fifth, upper, half });
   else if (style === 'hold') {
     const hits = density ? grid(density === 1 ? bar : half) : [{ t: c.s, d: span, acc: 1 }];
     if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
     for (const h of hits) roll(notes, h.t, Math.min(h.d, c.e - h.t), h.acc);
-    if (c.chord.bass !== c.chord.root && I.left) emit(c, c.s, span, root);
+    if (c.chord.bass !== c.chord.root && I.left) under(c.s, span, root);
   } else if (style === 'pulse') {
     const step = density === 2 ? pulse / (pulse === 1.5 ? 3 : 2) : density === 1 ? pulse : Math.min(bar, pulse * 2);
     for (const h of grid(step)) roll(notes, h.t, h.d * mood.legato, h.acc, mood.roll / 2);
-    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+    if (I.left) under(c.s, span * 0.95, root, 0.95);
   } else if (style === 'short') {
     // Off the string: about half of each step sounds, and never long enough to swell
     for (const h of grid(rate(density, pulse))) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
@@ -1167,10 +1176,10 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
         strum(up ? [...notes].reverse().slice(0, 4) : notes, h.t, d, up ? h.acc * 0.88 : h.acc);
       } else roll(some(h, notes), h.t, d, h.acc, mood.roll / 3);
     });
-    if (I.left && style === 'comp') emit(c, c.s, Math.min(span, bar) * 0.9, root, 0.95);
+    if (I.left && style === 'comp') under(c.s, Math.min(span, bar) * 0.9, root, 0.95);
   } else if (style === 'ballad') {
     // Left hand: root, then fifth halfway (on three in 3/4). Right hand: chord on the pulse, broken between
-    grid(half).forEach((h, i) => emit(c, h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
+    grid(half).forEach((h, i) => under(h.t, Math.min(h.d, c.e - h.t), i % 2 ? fifth : root, i % 2 ? 0.85 : 1));
     const seq = upper.length ? upper : notes;
     grid(rate(density, pulse)).forEach((h, i) => {
       const beatNo = Math.round(((h.t % bar) / pulse) * 100) / 100;
@@ -1183,7 +1192,7 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
     grid(step).forEach((h, i) => {
       const n = stepIn(h.t, bar, step);
       const low = i === 0 || n === 0 || (bar === 4 && n % 2 === 0);
-      if (low) emit(c, h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
+      if (low) under(h.t, h.d, i === 0 || n === 0 ? root - (root > 40 ? 12 : 0) : fifth - 12 < 31 ? fifth : fifth - 12, 1.05);
       else if (density || n === 1) roll(upper.length ? upper : notes, h.t, h.d * mood.legato, 0.88, mood.roll / 2);
     });
   } else {
@@ -1209,16 +1218,17 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
       last = p;
       emit(c, h.t, Math.min(held(h.d), c.e - h.t), p, weak(h) ? 0.95 : 1.02, 0, 0, true);
     });
-    if (I.left) emit(c, c.s, span * 0.95, root, 0.95);
+    if (I.left) under(c.s, span * 0.95, root, 0.95);
   }
+  for (const [t, d, p, v] of roots) emit(c, t, d, p, v, -(before.get(t) ?? 0));
 }
 
 // Finger work. A beat at a time, so every figure starts on a beat whatever the time signature.
 const FINGERS = {
   // One soft touch of the chord, then single notes and pairs with room around them
-  light({ part, c, notes, I, ctx, emit, rand, roll, held, root, fifth, half }) {
+  light({ part, c, notes, I, ctx, emit, under, rand, roll, held, root, fifth, half }) {
     const { pulse, bar, mood } = ctx;
-    if (I.left) beatsOf(c, half).forEach((h, i) => isOn(h.t % bar, half) || !i ? emit(c, h.t, h.d, i % 2 ? fifth : root, i % 2 ? 0.7 : 0.82) : 0);
+    if (I.left) beatsOf(c, half).forEach((h, i) => isOn(h.t % bar, half) || !i ? under(h.t, h.d, i % 2 ? fifth : root, i % 2 ? 0.7 : 0.82) : 0);
     const order = notes.length > 3 ? [1, 3, 2, 3, 0, 2] : [0, 2, 1, 2];
     let k = part.id; // players of the same chord start from different notes
     beatsOf(c, pulse).forEach((b, i) => split(b, part.density && !I.slow ? 0.5 : pulse).forEach((h, j) => {
@@ -1278,11 +1288,11 @@ const FINGERS = {
   },
 
   // High, soft chord notes over a quiet bed: drops, pairs and little ripples
-  tinkle({ part, c, notes, I, shift, ctx, emit, rand, roll, root }) {
+  tinkle({ part, c, notes, I, shift, ctx, emit, under, rand, roll, root }) {
     const { pulse, bar, scale, myTurn, quickest } = ctx;
     const { density } = part;
     for (const h of split({ t: c.s, d: c.e - c.s }, bar)) {
-      if (I.left) emit(c, h.t, h.d, root, 0.8);
+      if (I.left) under(h.t, h.d, root, 0.8);
       if (!I.solo) roll(notes.slice(0, 3), h.t, h.d, 0.72);
     }
     const hi = Math.min(108, I.hi + shift + (I.pedal || !I.fade ? 12 : 5));
@@ -2182,7 +2192,7 @@ function fixPedal(moves, notes, heard, { ppq, length, msPerTick, bar }) {
   return { moves: out, report };
 }
 
-return { GRIDS, fixBand, fixPart, pedalMoves, harmonyChanges };
+return { GRIDS, nearest, findGrid, fixBand, fixPart, pedalMoves, harmonyChanges };
 })();
 const reportModule = (() => {
 // Says in plain words what a repair did to one part.
@@ -2214,6 +2224,1094 @@ function describe(r, { count, amount }) {
 }
 
 return { describe };
+})();
+const createModule = (() => {
+// The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
+// 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
+// a channel (0 for the usual one).
+const { parseChord, parseProgression, progressionText, diatonic, keyName } = theoryModule;
+const { FADE_INPUTS } = shapeModule;
+const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
+const { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } = engineModule;
+const { toMidi } = midiModule;
+
+const K = 960 / PPQ;
+const list = (table, more = () => ({})) => Object.entries(table).map(([id, v]) => ({ id, name: v.name, ...more(v, id) }));
+
+const TAKEN = { 0: 'picks sound banks', 32: 'picks sound banks', 7: 'is volume', 10: 'is left and right', ...Object.fromEntries([6, 38, 98, 99, 100, 101].map((n) => [n, 'edits instrument settings'])) };
+/** Says in words what the pedal settings will send, and warns when they won't work. */
+function pedalNote({ cc, on, off, out }, parts) {
+  const users = parts.filter((p) => p.pedal.length && !p.mute).map((p) => p.name).join(', ');
+  if (!users) return 'No part has its pedal on. Turn it on under More in Parts.';
+  if (out === 'notes') return `${users}: no pedal data is sent; notes are lengthened instead.`;
+  if (on === off) return 'Up and down send the same value, so the pedal will never move.';
+  return `${users}: CC ${cc}, ${on} for down and ${off} for up.${TAKEN[cc] ? ` CC ${cc} ${TAKEN[cc]} on most instruments, so check it's the one you want.` : ''}`;
+}
+
+/** Everything there is to choose from */
+const createAbout = () => JSON.stringify({
+  moods: list(MOODS),
+  grooves: list(GROOVES, (g) => ({ swing: Math.round(g.swing8 * 100) })),
+  beats: list(BEATS, (b, id) => ({ name: `${b.name}, ${b.meter.join('/')}`, meter: b.meter, bar: barOf(id), unit: unitOf(id) })),
+  instruments: list(INSTRUMENTS, (i, id) => ({ style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: STYLES[s] })) })),
+  starters: list(STARTERS),
+  keys: [{ id: 'auto', name: 'Work it out' }, ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => ({ id: `${tonic}:${mode}`, name: keyName({ tonic, mode }) })))],
+  pedals: PEDAL_INPUTS.map((p) => ({ id: `${p.cc}`, name: `${p.cc}: ${p.name}` })),
+  fades: FADE_INPUTS.map((f) => ({ id: `${f.cc}`, name: `${f.cc}: ${f.name}` })),
+});
+
+const createStart = (id) => JSON.stringify({ ...starterSong(STARTERS[id] ? id : 'lateNight'), fades: { cc: 11, amount: 1 } });
+
+/** Chords that suit the sketch's mood; each take gives the next idea */
+function createSuggest(json) {
+  const { sketch: s, take } = JSON.parse(json);
+  return JSON.stringify(suggest(s.mood, s.key === 'auto' ? null : songKey(s), take, barOf(s.beat)));
+}
+
+/** Reads typed chords. Ones that were early or late stay so. */
+function createRead(json) {
+  const { sketch: s, text } = JSON.parse(json);
+  const { chords, bad } = parseProgression(text, barOf(s.beat), unitOf(s.beat));
+  chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
+  return JSON.stringify({ chords, says: bad.length ? `Can’t read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord' });
+}
+
+// The chords go round as many times as asked before anything is played, so no two rounds are the same
+function play(sketch, bpm, repeat = 1, used = []) {
+  const r = generate({ ...sketch, bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
+  // Parts with no channel of their own keep off the ones the song and the other parts are on
+  const taken = new Set([...used, ...sketch.parts.map((p) => p.channel)]);
+  const free = Array.from({ length: 16 }, (_, i) => i + 1).filter((c) => c !== 10 && !taken.has(c));
+  r.parts.forEach((p, i) => { p.channel = sketch.parts[i].channel || (p.drums && !taken.has(10) ? 10 : free.shift()) || p.channel; });
+  return r;
+}
+
+function createPlay(json) {
+  const { sketch, bpm, repeat, used } = JSON.parse(json);
+  const r = play(sketch, bpm, repeat, used);
+  const bar = barOf(sketch.beat);
+  const { pedal, fades } = sketch;
+  return JSON.stringify({
+    key: keyName(r.key), length: (r.length / repeat) * K, whole: r.length * K, meter: r.meter,
+    text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
+    palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
+    chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
+    pedal: pedalNote(pedal, r.parts),
+    parts: r.parts.map((p) => ({
+      id: p.id, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
+      notes: p.notes.map((n) => [n.t * K, n.d * K, n.p, n.v]),
+      cc: [...p.cc].sort((a, b) => a.t - b.t).map((e) => [e.t * K, e.cc, e.v]),
+      feet: p.pedal.map((m) => [m.t * K, +m.down]),
+      // Where each controller goes when the music stops: foot up, and ordinary loudness
+      rests: [...(p.pedal.length && pedal.out === 'cc' ? [[pedal.cc, pedal.off]] : []), ...(p.curve.length ? [[fades.cc, 100]] : [])],
+    })),
+  });
+}
+
+/** The bytes of a MIDI file: every part that isn't muted, or just the one with the id `only` */
+function createSave(json) {
+  const { sketch, bpm, repeat, only, used } = JSON.parse(json);
+  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used), { onlyPart: only ?? undefined })]);
+}
+
+return { pedalNote, createAbout, createStart, createSuggest, createRead, createPlay, createSave };
+})();
+const fitModule = (() => {
+// Works out the chords of MIDI that's already there, so new parts can be added that fit it.
+const { parseChord, detectKey, noteName, usesFlats, mod12 } = theoryModule;
+const { INSTRUMENTS, BEATS } = presetsModule;
+
+// Plainer chords win unless the extra note is really there
+const KINDS = [['', 0], ['m', 0], ['7', 0.1], ['m7', 0.1], ['maj7', 0.1], ['dim', 0.12], ['m7b5', 0.14], ['sus4', 0.16], ['aug', 0.2]]
+  .map(([q, cost]) => ({ q, cost, iv: parseChord(`C${q}`).iv }));
+
+// How long each note of the scale sounds in a stretch, and which is lowest
+function weigh(notes, from, to) {
+  const pc = new Array(12).fill(0);
+  let all = 0;
+  const low = new Array(12).fill(0);
+  const inside = [];
+  for (const [t, d, p] of notes) {
+    // A note played just before the line belongs to what comes after it
+    const over = Math.min(t + d, to) - Math.max(t, from);
+    if (over <= 0 || (over < d * 0.25 && over < (to - from) / 8)) continue;
+    pc[mod12(p)] += over;
+    all += over;
+    inside.push([p, over]);
+  }
+  if (!all) return null;
+  const bottom = Math.min(...inside.map((n) => n[0]));
+  for (const [p, over] of inside) if (p < bottom + 7) low[mod12(p)] += over;
+  const lows = low.reduce((a, b) => a + b, 0);
+  return { pc: pc.map((x) => x / all), low: low.map((x) => x / lows) };
+}
+
+function name(w) {
+  let best = null;
+  for (let root = 0; root < 12; root++) for (const k of KINDS) {
+    const tones = k.iv.map((v) => mod12(root + v));
+    const has = (v) => w.pc[mod12(root + v)];
+    const fit = tones.reduce((s, t) => s + w.pc[t], 0);
+    // Each tone that's missing counts against it, the root and third most
+    const missing = k.iv.reduce((s, v) => s + (has(v) > 0.03 ? 0 : v === 7 ? 0.08 : 0.22), 0);
+    const score = fit - missing - k.cost + w.low[root] * 0.35 + has(0) * 0.1;
+    if (!best || score > best.score) best = { root, q: k.q, score };
+  }
+  return best;
+}
+
+/**
+ * parts: [{ inst, notes: [[t, d, p, v]] }] at 960 ticks to a beat; bar in ticks. Returns
+ * { chords: [{ n, len, nudge }], bar, bars, more }: the bar the music starts in, from 1,
+ * how many bars were read, and whether it went on past them.
+ */
+function fitChords({ parts, bar }, most = 64) {
+  const notes = parts.filter((p) => !INSTRUMENTS[p.inst]?.drums).flatMap((p) => p.notes);
+  if (!notes.length) throw new Error('There are no notes to read chords from. Drums don’t have any.');
+  const slack = bar / 32; // players start a little early
+  const first = Math.floor((Math.min(...notes.map((n) => n[0])) + slack) / bar);
+  const last = Math.max(first + 1, Math.ceil((Math.max(...notes.map((n) => n[0] + n[1])) - slack * 4) / bar));
+  const until = Math.min(last, first + most);
+  const found = [];
+  for (let b = first; b < until; b++) {
+    const [from, mid, to] = [b * bar, b * bar + bar / 2, (b + 1) * bar];
+    const whole = weigh(notes, from - slack, to - slack);
+    const halves = [weigh(notes, from - slack, mid - slack), weigh(notes, mid - slack, to - slack)];
+    const one = whole && name(whole);
+    const two = halves.map((h) => h && name(h));
+    // Two chords in a bar only when both are clearer than one
+    const same = !two[0] || !two[1] || two[0].root === two[1].root;
+    if (!same && Math.min(two[0].score, two[1].score) > one.score + 0.07) found.push({ ...two[0], len: bar / 2 }, { ...two[1], len: bar / 2 });
+    else found.push(one ? { ...one, len: bar } : { rest: true, len: bar });
+  }
+  const sounding = found.filter((f) => !f.rest).map((f) => ({ chord: parseChord(noteName(f.root) + f.q), len: f.len }));
+  const flats = usesFlats(detectKey(sounding));
+  return { chords: found.map((f) => ({ n: f.rest ? 'NC' : noteName(f.root, flats) + f.q, len: f.len / 960, nudge: 0 })), bar: first + 1, bars: until - first, more: last > until };
+}
+
+/** A beat in this meter: the one now, if it fits */
+function fitBeat(now, meter) {
+  const fits = (id) => BEATS[id]?.meter.join() === meter.join();
+  return fits(now) ? now : Object.keys(BEATS).find((id) => id === 'pop' && fits(id)) ?? Object.keys(BEATS).find(fits) ?? now;
+}
+
+/** Sets a sketch to play along with some parts, on channels they don't use */
+function fitSketch(json) {
+  const { sketch, parts, bar, meter } = JSON.parse(json);
+  const f = fitChords({ parts, bar });
+  const used = new Set(parts.map((p) => p.channel));
+  const free = Array.from({ length: 16 }, (_, i) => i + 1).filter((c) => !used.has(c) && c !== 10);
+  const beat = fitBeat(sketch.beat, meter);
+  const mine = sketch.parts.map((p) => ({ ...p, channel: INSTRUMENTS[p.inst].drums && !used.has(10) ? 10 : free.shift() ?? 0 }));
+  return JSON.stringify({
+    tune: { ...sketch, beat, key: 'auto', chords: f.chords, parts: mine }, bar: f.bar,
+    says: `Read the chords from ${f.bars} bar${f.bars === 1 ? '' : 's'}${f.more ? ', which is as many as it can take' : ''}. Check them, then choose the parts to add.`,
+  });
+}
+
+return { fitChords, fitBeat, fitSketch };
+})();
+const listenModule = (() => {
+// Listens to MIDI that's already there: its chords, key, tune, touch, pedal and timing, so a new
+// part can be written to go with it. docs/accompany.md says where the method comes from.
+const { parseChord, parseProgression, noteName, usesFlats, scaleOf, mod12, keyName } = theoryModule;
+const { ringOn } = engineModule;
+const { INSTRUMENTS } = presetsModule;
+const { findGrid, nearest, pedalMoves } = fixModule;
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const mean = (a) => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1] ?? 0;
+
+// Krumhansl and Kessler's probe-tone ratings: how well each note fits a key, from its keynote up
+const FITS = {
+  major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
+  minor: [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
+};
+const KEYS = ['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => {
+  const f = Array.from({ length: 12 }, (_, p) => FITS[mode][mod12(p - tonic)]);
+  const m = mean(f);
+  const size = Math.sqrt(f.reduce((s, x) => s + (x - m) ** 2, 0));
+  return { tonic, mode, fit: f.map((x) => (x - m) / size) };
+}));
+
+// Chords it can name, and how much clearer each must be than a plain one
+const KINDS = [['', 0], ['m', 0], ['7', 0.05], ['m7', 0.05], ['maj7', 0.05], ['dim', 0.1], ['m7b5', 0.08], ['dim7', 0.1], ['sus4', 0.18], ['sus2', 0.28], ['aug', 0.16], ['6', 0.34], ['m6', 0.34]]
+  .map(([q, cost]) => ({ q, cost, iv: parseChord(`C${q}`).iv }));
+const CHORDS = Array.from({ length: 12 }, (_, root) => KINDS.map((k) => ({ root, ...k, pcs: k.iv.map((v) => mod12(root + v)) }))).flat();
+
+/** The best path through a row of choices. gain[i][s]: how well choice s suits place i. cost[i]: of changing there. */
+function bestPath(gain, cost) {
+  const from = [];
+  let now = [...gain[0]];
+  for (let i = 1; i < gain.length; i++) {
+    let top = 0;
+    for (let s = 1; s < now.length; s++) if (now[s] > now[top]) top = s;
+    const jump = now[top] - cost[i];
+    const back = new Int16Array(now.length);
+    now = now.map((v, s) => { const stay = v >= jump; back[s] = stay ? s : top; return (stay ? v : jump) + gain[i][s]; });
+    from.push(back);
+  }
+  const path = [now.indexOf(Math.max(...now))];
+  for (let i = from.length - 1; i >= 0; i--) path.unshift(from[i][path[0]]);
+  return path;
+}
+
+/**
+ * parts: [{ inst, notes: [{ t, d, p, v }], cc }]. opts: { ppq, bar and length in ticks, meter, pedalIn }.
+ * Returns what the composer in accompany.js needs. Throws if there's no harmony to follow.
+ */
+function listen(parts, { ppq, bar, length, meter, pedalIn = 64 }) {
+  const tuned = parts.filter((p) => !INSTRUMENTS[p.inst]?.drums && p.notes.length);
+  if (!tuned.length) throw new Error('There’s nothing to follow here. Pick a track with notes: drums have no chords.');
+  const pulse = meter[1] === 8 && meter[0] % 3 === 0 ? ppq * 1.5 : (ppq * 4) / meter[1]; // the beat you'd tap
+  const slot = pulse === ppq * 1.5 ? ppq / 2 : pulse / 2;
+
+  // Every note, with how long the pedal lets it ring
+  const feet = tuned.map((p) => pedalMoves(p.cc, pedalIn));
+  const notes = tuned.flatMap((p, i) => {
+    const rung = ringOn(p.notes, feet[i], length);
+    return p.notes.map((n, k) => ({ t: n.t, p: n.p, v: n.v, end: n.t + n.d, rings: rung[k].t + rung[k].d }));
+  }).sort((a, b) => a.t - b.t || a.p - b.p);
+  const last = Math.max(...notes.map((n) => n.end));
+  for (const n of notes) n.rings = Math.min(n.rings, Math.max(n.end, last + pulse * 2));
+
+  const groups = [];
+  for (const n of notes) {
+    const g = groups.at(-1);
+    if (g && n.t - g.t < ppq / 10) { g.notes.push(n); g.top = Math.max(g.top, n.p); g.low = Math.min(g.low, n.p); } else groups.push({ t: n.t, notes: [n], top: n.p, low: n.p });
+  }
+  const times = groups.map((g) => g.t);
+  const grid = findGrid(times, ppq);
+  // Not played to the click: then only what was struck says where anything is
+  const free = groups.length > 7 && grid.fit > 0.8;
+  for (const g of groups) g.on = free ? g.t : nearest(g.t, ppq, grid.points);
+
+  const { chords, keys, first } = harmony(notes, { ppq, bar, slot, pulse, length, meter, strikes: free ? times : null });
+  const heard = {
+    ppq, bar, length, meter, pulse, notes, groups, grid, free, keys, first,
+    chords: chords.map((c) => ({ ...c, t: Math.max(0, c.t), end: Math.min(length, c.end) })),
+  };
+  heard.key = homeKey(heard);
+  for (const c of heard.chords) if (!c.rest) c.n = spell(c, heard);
+  finishUp(heard, tuned, feet);
+  return heard;
+}
+
+// strikes: when anything was struck, if there's no beat to go by. The chords can then only change there.
+function harmony(notes, { ppq, bar, slot, pulse, length, meter, strikes }) {
+  // Players land a little either side of the line: near it counts as on it
+  const snap = (t) => { if (strikes) return t; const k = Math.round(t / slot); return Math.abs(t - k * slot) < slot * 0.22 ? k * slot : t; };
+  const last = Math.min(length, Math.max(...notes.map((n) => snap(n.rings))));
+  const edges = strikes ? [...new Set([0, ...strikes.filter((t) => t < last), last])] : Array.from({ length: Math.max(1, Math.ceil(last / slot)) + 1 }, (_, k) => k * slot);
+  const count = edges.length - 1;
+  const slotAt = (t) => { if (!strikes) return Math.max(0, Math.floor(t / slot)); let k = 0; while (k < count - 1 && edges[k + 1] <= t) k++; return k; };
+  const pc = Array.from({ length: count }, () => new Float64Array(12));
+  const low = new Array(count).fill(null);
+  // A new bass note on a bar line starts afresh, even over a pedal that was never cleared
+  const fresh = notes.filter((n) => n.p < 55 && snap(n.t) % bar === 0).map((n) => snap(n.t));
+  for (const n of notes) {
+    const a = snap(n.t);
+    const held = Math.max(a + 1, snap(n.end));
+    const rung = Math.max(held, Math.min(snap(n.rings), fresh.find((t) => t > a) ?? Infinity));
+    // The left hand says more about the harmony than a passing note in the tune
+    const w = Math.sqrt(n.v / 80) * (n.p < 60 ? 1.2 : n.p > 76 ? 0.7 : 1);
+    for (let k = slotAt(a); k < count && edges[k] < rung; k++) {
+      const wide = Math.max(1, edges[k + 1] - edges[k]);
+      const over = (from, to) => Math.max(0, Math.min(to, edges[k + 1]) - Math.max(from, edges[k])) / wide;
+      // What only the pedal holds is dying away, and may belong to the chord before
+      const x = over(a, held) + over(held, rung) * 0.35 * 0.5 ** (Math.max(0, edges[k] + wide / 2 - held) / (ppq * 2));
+      if (x < 0.02) continue;
+      pc[k][n.p % 12] += x * w;
+      if (x > 0.25 && (low[k] === null || n.p < low[k])) low[k] = n.p;
+    }
+  }
+
+  const bars = Math.ceil(edges[count] / bar);
+  const perBar = Array.from({ length: bars }, () => new Float64Array(12));
+  pc.forEach((x, k) => { const b = Math.floor(edges[k] / bar); for (let i = 0; i < 12; i++) perBar[b][i] += x[i]; });
+  const keyGain = perBar.map((_, b) => {
+    const sum = new Array(12).fill(0);
+    for (let j = Math.max(0, b - 3); j <= Math.min(bars - 1, b + 3); j++) for (let i = 0; i < 12; i++) sum[i] += perBar[j][i] / (1 + Math.abs(j - b) * 0.3);
+    const m = mean(sum);
+    const size = Math.sqrt(sum.reduce((s, x) => s + (x - m) ** 2, 0)) || 1;
+    return KEYS.map((k) => k.fit.reduce((s, f, i) => s + (f * (sum[i] - m)) / size, 0));
+  });
+  const keys = bestPath(keyGain, keyGain.map(() => 1.2)).map((k) => KEYS[k]);
+  const scales = keys.map((k) => new Set(scaleOf(k)));
+
+  const rest = CHORDS.length;
+  const gain = pc.map((x, k) => {
+    const all = x.reduce((a, b) => a + b, 0);
+    if (all < 0.08) return [...CHORDS.map(() => 0), 0.22];
+    const scale = scales[Math.floor(edges[k] / bar)];
+    const sure = Math.min(1, all / 1.5);
+    const out = CHORDS.map((c) => {
+      let s = -c.cost;
+      let inside = 0;
+      c.pcs.forEach((p, i) => {
+        inside += x[p];
+        if (x[p] / all < 0.04) s -= c.iv[i] === 7 ? 0.06 : i > 2 ? 0.3 : 0.17;
+        if (!scale.has(p)) s -= 0.05;
+      });
+      s += (2 * inside) / all - 1;
+      if (low[k] !== null) { const b = low[k] % 12; const w = low[k] < 57 ? 1 : 0.4; s += w * (b === c.root ? 0.28 : c.pcs.includes(b) ? 0.02 : -0.15); }
+      return s * sure;
+    });
+    out.push(-0.3);
+    return out;
+  });
+  // Chords change most on the bar line, then halfway, then on a beat, and seldom between
+  const cost = gain.map((_, k) => {
+    if (strikes) return 0.6;
+    const t = edges[k];
+    if (t % bar === 0) return 0.45;
+    if (meter[0] % 2 === 0 && t % (bar / 2) === 0) return 0.75;
+    return t % pulse === 0 ? 1.15 : 1.9;
+  });
+  const path = bestPath(gain, cost);
+
+  const chords = [];
+  path.forEach((s, k) => {
+    const was = chords.at(-1);
+    if (was?.s === s) { was.end = edges[k + 1]; return; }
+    chords.push({ s, t: edges[k], end: edges[k + 1], ...(s === rest ? { rest: true, n: 'NC' } : { root: CHORDS[s].root, q: CHORDS[s].q, iv: CHORDS[s].iv }) });
+  });
+  // Nothing has been played before the first note, whatever comes after
+  const start = snap(notes[0].t);
+  if (!chords[0].rest && start - chords[0].t > slot * 0.9) { chords.unshift({ rest: true, n: 'NC', t: chords[0].t, end: start }); chords[1].t = start; }
+  for (const c of chords) {
+    if (c.rest) continue;
+    // Whichever chord note stays at the bottom, if a left hand put it there
+    const under = new Map();
+    for (let k = slotAt(c.t); k < count && edges[k] < c.end; k++) if (low[k] !== null && low[k] < 55) under.set(low[k] % 12, (under.get(low[k] % 12) ?? 0) + edges[k + 1] - edges[k]);
+    const [b, n] = [...under].sort((x, y) => y[1] - x[1])[0] ?? [];
+    c.bass = b !== undefined && n > (c.end - c.t) * 0.6 && c.iv.some((v) => mod12(c.root + v) === b) ? b : c.root;
+  }
+  return { chords, keys, first: Math.floor((notes[0].t + slot / 4) / bar) };
+}
+
+// A scale is shared by a major key and a minor one. Which is home shows in where the chords rest,
+// and most of all in where the fifth chord leads.
+function homeKey({ chords, keys }) {
+  const often = [...new Set(keys)].map((k) => [k, keys.filter((x) => x === k).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const major = often.mode === 'major' ? often.tonic : mod12(often.tonic + 3);
+  const list = chords.filter((c) => !c.rest);
+  const all = list.reduce((s, c) => s + c.end - c.t, 0) || 1;
+  const score = ({ tonic, mode }) => list.reduce((s, c, i) => {
+    if (c.root !== tonic || !c.iv.includes(mode === 'major' ? 4 : 3)) return s;
+    const led = i && list[i - 1].root === mod12(tonic + 7) && list[i - 1].iv.includes(4);
+    return s + (c.end - c.t) / all + (led ? 0.25 : 0) + (i === 0 ? 0.1 : 0) + (i === list.length - 1 ? 0.15 : 0);
+  }, mode === often.mode ? 0.05 : 0);
+  return [{ tonic: major, mode: 'major' }, { tonic: mod12(major + 9), mode: 'minor' }].sort((x, y) => score(y) - score(x))[0];
+}
+
+const spell = (c, { key }) => noteName(c.root, usesFlats(key)) + c.q + (c.bass !== c.root ? `/${noteName(c.bass, usesFlats(key))}` : '');
+
+function finishUp(heard, tuned, feet) {
+  const { groups, notes, ppq, bar, pulse, length } = heard;
+  // The tune: whatever is highest, while no higher key is still held
+  const tune = [];
+  for (const g of groups) {
+    const n = g.notes.find((x) => x.p === g.top);
+    const over = tune.at(-1);
+    if (over && over.end > g.t + ppq / 8 && over.p > n.p) continue;
+    if (over) over.until = Math.min(over.end, g.t);
+    tune.push(n);
+  }
+  for (const n of tune) n.until ??= n.end;
+  heard.tune = tune;
+  heard.low = groups.filter((g) => g.low < 60).map((g) => ({ on: g.on, t: g.t, p: g.low, v: g.notes.find((n) => n.p === g.low).v }));
+
+  const bars = Math.ceil(length / bar);
+  heard.loud = Array.from({ length: bars }, () => null);
+  heard.busy = Array.from({ length: bars }, () => 0);
+  for (let b = 0; b < bars; b++) {
+    const here = groups.filter((g) => g.on >= b * bar && g.on < (b + 1) * bar);
+    if (here.length) heard.loud[b] = mean(here.flatMap((g) => g.notes.map((n) => n.v)));
+    heard.busy[b] = (here.length * pulse) / bar;
+  }
+  heard.usual = mean(notes.map((n) => n.v));
+  // How long notes last, as a share of the time to the next: near 1 is joined, near 0.3 is clipped
+  const joined = tune.slice(0, -1).map((n, i) => [n.end - n.t, Math.max(1, tune[i + 1].t - n.t)]).filter(([, step]) => step < pulse * 2.5).map(([d, step]) => Math.min(1.2, d / step));
+  heard.joined = joined.length > 3 ? median(joined) : 0.9;
+
+  const down = feet.flatMap((m) => m.flatMap((x, i) => (x.down ? [[x.t, m[i + 1]?.t ?? length]] : [])));
+  heard.pedalled = clamp(down.reduce((s, [a, b]) => s + b - a, 0) / Math.max(1, notes.at(-1).end - notes[0].t), 0, 1);
+  const lifts = feet.flat().filter((m) => !m.down).map((m) => m.t);
+  const real = heard.chords.slice(1).filter((c) => !c.rest);
+  heard.clears = lifts.length && real.length ? real.filter((c) => lifts.some((t) => Math.abs(t - c.t) < ppq * 0.45)).length / real.length : 0;
+  heard.lifts = lifts.length;
+  heard.inst = tuned[0].inst;
+  // By bar, so what's sounding at a moment is quick to find
+  heard.index = Array.from({ length: bars + 1 }, () => []);
+  for (const n of notes) for (let b = Math.floor(n.t / bar); b <= bars && b * bar < n.end; b++) heard.index[b].push(n);
+}
+
+/** Chords as text, a bar at a time, from the bar the music starts in */
+function chordText({ chords, bar, ppq, pulse, first }) {
+  const bars = [];
+  const unit = pulse === ppq * 1.5 ? ppq / 2 : pulse;
+  const end = chords.at(-1).end;
+  for (let from = first * bar; from < end; from += bar) {
+    const to = from + bar;
+    const here = chords.filter((c) => c.t < to && c.end > from).map((c) => ({ n: c.n, len: Math.min(c.end, to) - Math.max(c.t, from) }));
+    const total = here.reduce((s, c) => s + c.len, 0);
+    if (total < bar) { if (here.at(-1)?.n === 'NC' || !here.length) here.push({ n: 'NC', len: bar - total }); else here.at(-1).len += bar - total; }
+    const even = here.every((c) => Math.abs(c.len - bar / here.length) < 1);
+    bars.push(here.map((c) => (even ? c.n : `${c.n}:${+(c.len / unit).toFixed(2)}`)).join(' '));
+  }
+  // An empty bar at the end is only the last chord dying away
+  while (bars.length > 1 && bars.at(-1) === 'NC') bars.pop();
+  return bars.join(' | ');
+}
+
+/** Puts chords the user has typed in place of the ones it heard */
+function useChords(heard, text) {
+  const { bar, ppq, pulse, first, length } = heard;
+  const { chords, bad } = parseProgression(text, bar / ppq, pulse === ppq * 1.5 ? 0.5 : pulse / ppq);
+  if (bad.length) throw new Error(`Can’t read ${bad.join(', ')}. Try Am, Cmaj7 or G7/B.`);
+  if (!chords.length) throw new Error('Write at least one chord.');
+  let t = first * bar;
+  const out = t ? [{ t: 0, end: t, rest: true, n: 'NC' }] : [];
+  for (const { n, len } of chords) {
+    const c = parseChord(n);
+    const end = Math.min(length, t + Math.round(len * ppq));
+    const was = out.at(-1);
+    if (t < length) { if (was?.n === n) was.end = end; else out.push(c.rest ? { t, end, rest: true, n: 'NC' } : { t, end, root: c.root, bass: c.bass, iv: c.iv, n }); }
+    t = end;
+  }
+  if (t < length && !out.at(-1).rest) out.at(-1).end = Math.min(length, Math.max(t, heard.chords.at(-1).end));
+  return { ...heard, chords: out, key: homeKey({ chords: out, keys: heard.keys }) };
+}
+
+/** What it noticed, in words */
+function describeListening(h) {
+  const out = [];
+  const list = h.chords.filter((c) => !c.rest);
+  const keys = new Set(h.keys.map((k) => scaleOf(k).sort((a, b) => a - b).join()));
+  out.push(`In ${keyName(h.key)}${keys.size > 1 ? ', moving to other keys on the way' : ''}. ${list.length} chord${list.length === 1 ? '' : 's'}.`);
+  const touch = h.usual < 55 ? 'softly' : h.usual > 90 ? 'loudly' : 'at a medium level';
+  const join = h.joined > 0.8 ? 'smoothly' : h.joined < 0.5 ? 'with short notes' : 'with some space between notes';
+  const pedal = h.pedalled < 0.1 ? 'without pedal' : h.clears > 0.6 ? 'with the pedal changing with the chords' : h.lifts < 2 ? 'with the pedal left down' : 'with the pedal';
+  out.push(`Played ${touch}, ${join} and ${pedal}.`);
+  if (h.free) out.push('It wasn’t played to the song’s tempo, so new parts land where its notes do, and rhythmic ones keep to the chords.');
+  else if (h.grid.swing > 0.57) out.push('It swings, so new parts will too.');
+  return out;
+}
+
+return { bestPath, listen, chordText, useChords, describeListening };
+})();
+const accompanyModule = (() => {
+// Writes a new part to go with one that's already there. listen.js hears it; this chooses the
+// notes. The rules, and where they come from, are in docs/accompany.md.
+const { mod12, scaleOf, noteName, usesFlats } = theoryModule;
+const { INSTRUMENTS, MOODS, BEATS } = presetsModule;
+const { PIANO, gauss, wander } = feelModule;
+const { rng, tidy, footwork } = engineModule;
+const { shapePart } = shapeModule;
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const EPS = 1e-6;
+
+const LINES = {
+  auto: 'Suits the style',
+  roots: 'Long root notes', lock: 'Follow the left hand', groove: 'The style’s own rhythm', rootFifth: 'Root and fifth',
+  octaves: 'Octave bounce', melodic: 'Melodic, with passing notes', walking: 'Walking line',
+  held: 'Held chords', counter: 'Countermelody', rhythm: 'Rhythmic chords', short: 'Short, repeated notes', arp: 'Arpeggio',
+};
+const BASS = ['auto', 'roots', 'lock', 'groove', 'rootFifth', 'octaves', 'melodic', 'walking'];
+const UPPER = ['auto', 'held', 'counter', 'rhythm', 'short', 'arp'];
+const linesFor = (inst) => (INSTRUMENTS[inst].bass ? BASS : UPPER);
+const ACCOMPANISTS = Object.keys(INSTRUMENTS).filter((i) => !INSTRUMENTS[i].drums);
+
+// beat: whose rhythm it borrows. bass, upper: the usual lines. strict: how much parallel fifths and
+// octaves matter. rich: whether held chords may take a seventh or ninth.
+const MANNERS = {
+  match: { name: 'Same as the track', bass: 'lock', upper: 'held', strict: 1 },
+  ballad: { name: 'Ballad', beat: 'ballad', bass: 'roots', upper: 'held', strict: 1 },
+  pop: { name: 'Pop', beat: 'pop', bass: 'groove', upper: 'held', strict: 0.5 },
+  rock: { name: 'Rock', beat: 'rock', bass: 'groove', upper: 'rhythm', strict: 0 },
+  cinematic: { name: 'Cinematic', beat: 'ballad', bass: 'roots', upper: 'held', strict: 1 },
+  classical: { name: 'Classical', beat: 'ballad', bass: 'melodic', upper: 'held', strict: 2.5 },
+  jazz: { name: 'Jazz', beat: 'jazz', bass: 'walking', upper: 'rhythm', strict: 0.3, rich: true, swing: 0.64 },
+  bossa: { name: 'Bossa nova', beat: 'bossa', bass: 'rootFifth', upper: 'rhythm', strict: 0.3, rich: true },
+  funk: { name: 'Funk', beat: 'funk', bass: 'groove', upper: 'rhythm', strict: 0 },
+  hiphop: { name: 'Hip-hop', beat: 'hiphop', bass: 'groove', upper: 'held', strict: 0.3, rich: true },
+  house: { name: 'House', beat: 'house', bass: 'groove', upper: 'rhythm', strict: 0 },
+  reggae: { name: 'Reggae', beat: 'reggae', bass: 'groove', upper: 'rhythm', strict: 0 },
+};
+const PLAIN = { name: 'As the track is', vel: 0, range: 1, shift: 0, legato: 0.92, colour: [] };
+const FEELINGS = { match: PLAIN, ...MOODS };
+
+/** Which line `auto` comes to */
+function lineFor({ inst, line, style, mood }) {
+  if (line !== 'auto' && linesFor(inst).includes(line)) return line;
+  const I = INSTRUMENTS[inst];
+  const M = MANNERS[style];
+  if (I.bass) return M.bass;
+  if (['wind', 'lead'].includes(inst)) return 'counter';
+  if (inst === 'pluck') return 'arp';
+  if (['piano', 'epiano', 'guitar'].includes(inst)) return M.upper === 'held' ? 'arp' : 'rhythm';
+  if (inst === 'strings' && ['tense', 'energetic', 'epic'].includes(mood) && ['cinematic', 'rock', 'house'].includes(style)) return 'short';
+  return M.upper;
+}
+
+// The lowest a pair of notes can sit and still be told apart, by the interval between them
+const LOWEST = [0, 52, 51, 48, 47, 45, 35, 37, 41, 41, 41, 41];
+const muddy = (low, high) => high - low < 12 && low < LOWEST[high - low];
+
+const rubs = (a, b) => { const d = Math.abs(a - b); return d % 12 === 1 || d % 12 === 11 ? (d < 14 ? 1 : 0.4) : 0; };
+
+/** Beats for which a pitch would sit a semitone from something else that's sounding */
+function rub(heard, others, p, from, to) {
+  const { index, bar, ppq } = heard;
+  let x = 0;
+  for (let b = Math.floor(from / bar); b * bar < to && b < index.length; b++) {
+    const a = Math.max(from, b * bar);
+    const z = Math.min(to, (b + 1) * bar);
+    for (const n of index[b]) { const over = Math.min(n.end, z) - Math.max(n.t, a); if (over > 0) x += rubs(p, n.p) * over; }
+  }
+  for (const n of others) { if (n.t >= to) break; const over = Math.min(n.t + n.d, to) - Math.max(n.t, from); if (over > 0) x += rubs(p, n.p) * over; }
+  return x / ppq;
+}
+
+/** The cheapest way through a row of choices, looking at each and at every step between two */
+function cheapest(rows, step) {
+  let now = rows[0].map((c) => c.cost);
+  const from = [];
+  for (let i = 1; i < rows.length; i++) {
+    const back = [];
+    now = rows[i].map((c, j) => {
+      let top = Infinity;
+      rows[i - 1].forEach((b, k) => { const x = now[k] + (now[k] >= top ? 0 : step(b, c, i)); if (x < top) { top = x; back[j] = k; } });
+      return top + c.cost;
+    });
+    from.push(back);
+  }
+  let j = now.indexOf(Math.min(...now));
+  const out = [rows.at(-1)[j]];
+  for (let i = from.length - 1; i >= 0; i--) { j = from[i][j]; out.unshift(rows[i][j]); }
+  return out;
+}
+
+const tonesOf = (c) => c.iv.map((v) => mod12(c.root + v));
+// Notes that go with a chord: the key's, bent to the chord's own
+function scaleAt(heard, c, t) {
+  const tones = tonesOf(c);
+  const key = heard.keys[Math.min(heard.keys.length - 1, Math.floor(t / heard.bar))] ?? heard.key;
+  const s = scaleOf(key).filter((p) => tones.includes(p) || !tones.some((x) => !scaleOf(key).includes(x) && [1, 11].includes(mod12(x - p))));
+  return new Set([...s, ...tones]);
+}
+
+/**
+ * heard: from listen(). want: { inst, mood, style, line, density 0-2, octave, seed }.
+ * opts: { msPerTick(t), fadeCc, fades, pedalOut, others: notes of other new parts, bass: whether one of them is a bass }.
+ * Returns { line, notes, cc, says }.
+ */
+function accompany(heard, want, opts) {
+  const I = INSTRUMENTS[want.inst];
+  const mood = FEELINGS[want.mood] ?? PLAIN;
+  const manner = MANNERS[want.style] ?? MANNERS.match;
+  let line = lineFor(want);
+  // Without a beat to go by, only what follows the chords can be placed
+  if (heard.free && !['roots', 'held', 'counter', 'lock'].includes(line)) line = I.bass ? 'roots' : 'held';
+  const chords = heard.chords.filter((c) => !c.rest && c.end > c.t);
+  if (!chords.length) throw new Error('There are no chords to follow yet.');
+  const others = [...(opts.others ?? [])].sort((a, b) => a.t - b.t);
+  const ctx = {
+    heard, want, I, mood, manner, line, chords, others, density: want.density ?? 1, shift: (want.octave ?? 0) * 12,
+    hasBass: opts.bass || heard.low.length > chords.length * 0.6, rand: rng((want.seed ?? 1) * 7919 + want.inst.length * 131), msPerTick: opts.msPerTick, tally: {},
+  };
+  const raw = I.bass ? bassPart(ctx) : line === 'counter' ? counter(ctx) : chordal(ctx);
+  return perform(raw, ctx, opts);
+}
+
+// ---- When
+
+/** The beat's pattern in this meter, as sixteenths, or null where the style has none that fits */
+function patternFor({ heard, manner }, which) {
+  const six = (heard.bar / heard.ppq) * 4;
+  const fits = (id) => { const p = id && BEATS[id][which]; return p && BEATS[id].meter[0] * (16 / BEATS[id].meter[1]) === six && (heard.pulse === heard.ppq * 1.5) === (BEATS[id].meter[1] === 8) ? p : null; };
+  return fits(manner.beat) ?? fits('waltz') ?? fits('sixeight') ?? (six === 16 ? BEATS.ballad[which] : null);
+}
+
+// Hits of a pattern inside a chord. The first note of a chord always sounds, even one that came early.
+function patternHits(c, pattern, { heard }) {
+  const step = heard.ppq / 4;
+  const out = [];
+  for (let k = Math.ceil(c.t / step - EPS); k * step < c.end - EPS; k++) {
+    const x = pattern[k % pattern.length];
+    if (x !== 'x' && x !== 'X') continue;
+    let d = 1;
+    while (d < pattern.length && pattern[(k + d) % pattern.length] === '-') d++;
+    out.push({ t: k * step, d: d * step, acc: x === 'X' ? 1.06 : 0.94 });
+  }
+  return arrive(c, out, step * 2);
+}
+
+function gridHits(c, step, ctx) {
+  const out = [];
+  if (!ctx.heard.free) for (let k = Math.ceil(c.t / step - EPS); k * step < c.end - EPS; k++) out.push({ t: k * step, d: step, acc: 1 });
+  return arrive(c, out, ctx.heard.ppq / 2);
+}
+
+function arrive(c, hits, near) {
+  if (hits[0]?.t === c.t) return hits;
+  const rest = hits.filter((h) => h.t >= c.t + near);
+  return [{ t: c.t, d: (rest[0]?.t ?? c.end) - c.t, acc: 1.04 }, ...rest];
+}
+
+// ---- Bass
+
+function bassPart(ctx) {
+  const { heard, chords, line, density, I, shift, mood, manner, rand, others } = ctx;
+  const { ppq, bar, pulse } = heard;
+  const lo = I.lo + shift;
+  const hi = I.hi + shift - 2;
+  const center = I.center + shift + clamp(mood.shift, -3, 3) * 0.5;
+  const pattern = line === 'groove' ? patternFor(ctx, 'bass') : null;
+  const hits = [];
+  chords.forEach((c, i) => {
+    const next = chords[i + 1]?.t === c.end ? chords[i + 1] : null;
+    let mine;
+    if (line === 'roots') mine = gridHits(c, [bar * 2, bar, bar / 2][density], ctx);
+    else if (line === 'walking') mine = gridHits(c, density ? pulse : pulse * 2, ctx);
+    else if (line === 'octaves') mine = gridHits(c, [pulse, ppq / 2, ppq / 4][density], ctx);
+    else if (line === 'rootFifth') mine = gridHits(c, density === 2 ? pulse : bar % (pulse * 2) ? bar : bar / 2, ctx).flatMap((h) => (density === 1 && pulse === ppq && h.d >= ppq * 2 && c.end - h.t >= ppq * 2 ? [{ ...h, d: h.d - ppq / 2 }, { t: h.t + h.d - ppq / 2, d: ppq / 2, acc: 0.88, pickup: true }] : [h])).filter((h) => h.t < c.end);
+    else if (line === 'melodic') mine = gridHits(c, [bar / 2, pulse, pulse][density], ctx).filter((h, k, all) => density === 2 || !density || k % 2 === 0 || k === all.length - 1);
+    else if (pattern) mine = patternHits(c, density ? pattern : pattern.replace(/x/g, '-'), ctx);
+    else mine = follow(c, ctx);
+    mine = mine.filter((h) => h.t < c.end - ppq / 8);
+    // Where there's time, the last note leads into the next chord
+    const leads = next && next.bass !== c.bass && mine.length > 1 && ['walking', 'melodic'].includes(line);
+    mine.forEach((h, k) => {
+      const role = k === 0 ? 'arrive' : leads && k === mine.length - 1 ? 'lead'
+        : line === 'roots' ? 'root' : line === 'octaves' ? (k % 2 ? 'octave' : 'root') : line === 'rootFifth' ? (h.pickup || k % 2 === 0 ? 'root' : 'fifth')
+          : line === 'walking' || line === 'melodic' ? 'walk' : h.p !== undefined ? 'like' : k === mine.length - 1 && k > 1 && rand() < 0.35 ? 'fifth' : 'root';
+      hits.push({ ...h, c, next, role, strong: h.t % (pulse * 2) < EPS });
+    });
+  });
+  if (!hits.length) return [];
+  hits.forEach((h, i) => { h.until = Math.min(h.c.end, hits[i + 1]?.t ?? h.c.end); });
+
+  // Each hit's possible notes, then the smoothest line through them all
+  const under = (h) => {
+    let low = 127;
+    for (let b = Math.floor(h.t / bar); b * bar < h.until && b < heard.index.length; b++) for (const n of heard.index[b]) if (n.t < h.until && n.end > h.t + 10) low = Math.min(low, n.p);
+    return low;
+  };
+  const rows = hits.map((h) => {
+    const { c, role } = h;
+    const tones = tonesOf(c);
+    const fifth = tones.find((_, i) => c.iv[i] >= 6 && c.iv[i] <= 8) ?? c.root;
+    const scale = scaleAt(heard, c, h.t);
+    const floor = under(h);
+    const row = [];
+    for (let p = lo; p <= hi; p++) {
+      const pc = mod12(p);
+      const known = tones.includes(pc);
+      let cost = Math.abs(p - center) * 0.06 + (h.strong ? 0 : rand() * 0.15);
+      if (role === 'arrive' || role === 'root') { if (pc !== c.bass) continue; }
+      else if (role === 'octave') { if (pc !== c.bass) continue; }
+      else if (role === 'fifth') { if (pc !== fifth) continue; }
+      else if (role === 'like') cost += pc === c.bass ? 0.3 : pc === h.p % 12 && known ? 0 : pc === fifth ? 0.7 : Infinity;
+      else if (role === 'walk') cost += pc === c.bass ? 0.5 : pc === fifth ? 0.35 : known ? 0.4 : scale.has(pc) ? (h.strong ? 2.2 : 0.7) : Infinity;
+      else {
+        // A step into the next chord: from its own scale, or a semitone away
+        const gap = Math.min(mod12(pc - h.next.bass), mod12(h.next.bass - pc));
+        cost += gap === 1 ? (scale.has(pc) ? 0 : manner.strict > 2 ? 1.5 : 0.4) : gap === 2 && scale.has(pc) ? 0.25 : gap === 5 && known ? 0.8 : known ? 1.6 : Infinity;
+      }
+      if (cost === Infinity) continue;
+      if (h === hits.at(-1) && !known) cost += 3; // nothing left hanging at the end
+      // It holds up the track, so it stays below it, and out of its way
+      if (p > floor) cost += 2 + (p - floor) * 0.15;
+      cost += Math.min(3, rub(heard, others, p, h.t, h.until) * (known ? 0.35 : 1.4));
+      row.push({ p, h, cost });
+    }
+    return row.length ? row : [{ p: near(c.bass, center, lo, hi), h, cost: 5 }];
+  });
+  const path = cheapest(rows, (a, b) => {
+    const jump = Math.abs(b.p - a.p);
+    let cost = jump * 0.06;
+    if (b.h.role === 'octave') return a.p + 12 === b.p ? 0 : 3;
+    if (a.h.role === 'octave') return a.p - 12 === b.p ? 0 : cost + 0.4;
+    if (jump === 0) cost += ['walking', 'melodic'].includes(line) ? 1.6 : 0;
+    if (jump > 7 && jump !== 12) cost += 1.2;
+    if (jump === 12) cost += 0.5;
+    if (jump > 12) cost += 6;
+    if (jump === 6) cost += 0.7;
+    if (a.h.role === 'lead') cost += jump <= 2 ? 0 : jump === 5 || jump === 7 ? 0.5 : 3;
+    // A passing note is passed through by step
+    if (a.h.role === 'walk' && !tonesOf(a.h.c).includes(mod12(a.p)) && jump > 2) cost += 3;
+    if (b.h.role === 'walk' && !tonesOf(b.h.c).includes(mod12(b.p)) && jump > 2) cost += 3;
+    return cost;
+  });
+  const keep = { roots: 0.98, lock: 0.9, groove: 0.85, rootFifth: 0.88, octaves: 0.7, melodic: 0.95, walking: 0.93 }[line];
+  return path.map(({ p, h }) => ({ t: h.t, end: h.t + Math.min(h.until - h.t, Math.max(h.d, line === 'groove' ? 0 : h.until - h.t)) * clamp(keep + (mood.legato - 0.92) * 0.6, 0.45, 1), p, acc: (h.acc ?? 1) * (h.role === 'arrive' ? 1.03 : h.role === 'lead' ? 0.93 : 1), c: h.c }));
+}
+
+const near = (pc, target, lo, hi) => { let n = target + mod12(pc - Math.round(target)); n = Math.round(n); if (n - target > 6) n -= 12; while (n < lo) n += 12; while (n > hi) n -= 12; return n; };
+
+// The left hand's own rhythm, thinned to what a bass would play
+function follow(c, ctx) {
+  const { heard, density } = ctx;
+  const { ppq, pulse, bar } = heard;
+  const step = [pulse, ppq / 2, ppq / 4][density];
+  const here = heard.low.filter((h) => h.on >= c.t - EPS && h.on < c.end - EPS);
+  // Down in the left hand's own register, not the thumb filling in above it
+  const base = here.length ? Math.min(...here.map((h) => h.p)) : 0;
+  let hits = here.filter((h) => h.p <= base + (density === 2 ? 12 : 7) && (heard.free || Math.abs(h.on / step - Math.round(h.on / step)) < 0.02)).map((h) => ({ t: h.on, d: pulse, acc: 1, p: h.p }));
+  if (!hits.length) hits = heard.free ? [] : gridHits(c, density === 2 ? pulse : bar / 2, ctx);
+  // Notes that come too fast to support anything are left to the track
+  const gap = [pulse * 1.5, pulse * 0.9, pulse * 0.45][density];
+  const out = [];
+  for (const h of arrive(c, hits, ppq / 4)) if (!out.length || h.t - out.at(-1).t >= gap - EPS) out.push(h);
+  return out;
+}
+
+// ---- Chords
+
+function chordal(ctx) {
+  const { heard, chords, line, density, I, mood, want, rand, tally } = ctx;
+  const { ppq, bar, pulse } = heard;
+  const sustained = !!I.fade;
+  // Long chords are taken again at a bar line: a bow, a breath or a listener's ear runs out
+  const most = heard.free ? Infinity : line === 'held' ? (density === 2 ? bar : bar * 2) : bar * 4;
+  const spans = chords.flatMap((c) => {
+    const cuts = [];
+    let from = c.t;
+    while (c.end - from > most * 1.01) { const to = Math.floor(from / bar) * bar + most; cuts.push({ c, t: from, end: to }); from = to; }
+    if (c.end - from > ppq / 8) cuts.push({ c, t: from, end: c.end });
+    return cuts;
+  });
+  const voiced = voicings(spans, ctx);
+  if (line === 'held') {
+    const out = [];
+    let before = new Map();
+    spans.forEach((s, i) => {
+      const now = new Map();
+      for (const p of voiced[i]) {
+        const tied = before.get(p);
+        // A note the next chord shares is held on, not struck again
+        if (sustained && tied && s.end - tied.t <= bar * 2 + EPS && !(density === 2 && s.c === spans[i - 1].c)) { tied.end = s.end; tally.tied = (tally.tied ?? 0) + 1; now.set(p, tied); continue; }
+        const n = { t: s.t, end: s.end, p, acc: 1, c: s.c, k: voiced[i].indexOf(p), of: voiced[i].length };
+        out.push(n);
+        now.set(p, n);
+      }
+      before = spans[i + 1]?.t === s.end ? now : new Map();
+    });
+    return out;
+  }
+  const out = [];
+  const beatMs = ctx.msPerTick(0) * ppq;
+  spans.forEach((s, i) => {
+    const notes = voiced[i];
+    const strike = (h, ps, share) => ps.forEach((p, k) => out.push({ t: h.t, end: h.t + Math.min(h.d, s.end - h.t) * share, p, acc: h.acc, c: s.c, k, of: ps.length }));
+    if (line === 'rhythm') {
+      const pattern = patternFor(ctx, 'comp');
+      let hits = pattern ? patternHits(s, pattern, ctx) : gridHits(s, pulse, ctx);
+      if (!density) hits = hits.filter((h, k) => k === 0 || h.acc > 1);
+      if (density === 2) hits = hits.flatMap((h) => (h.d >= ppq * 0.99 ? [{ ...h, d: h.d / 2 }, { t: h.t + h.d / 2, d: h.d / 2, acc: 0.86 }] : [h])).filter((h) => h.t < s.end);
+      // Where the track is already busy, the odd weak hit is left out
+      hits = hits.filter((h, k) => k === 0 || h.acc > 1 || rand() > 0.12 + clamp((heard.busy[Math.floor(h.t / bar)] ?? 0) - 2, 0, 2) * 0.15);
+      for (const h of hits) strike(h, notes, clamp(mood.legato * 0.95, 0.4, 1));
+    } else if (line === 'short') {
+      let step = [pulse, ppq / 2, ppq / 4][density];
+      while ((step / ppq) * beatMs < 105) step *= 2; // faster than this and a section can't speak
+      const eighths = step === ppq / 2 && bar === ppq * 4;
+      gridHits(s, step, ctx).forEach((h) => {
+        const k = Math.round((h.t % bar) / step);
+        // Threes across the bar drive it on; otherwise the beats lead
+        const push = eighths && ['epic', 'energetic', 'tense'].includes(want.mood) ? [0, 3, 6].includes(k) : h.t % pulse === 0;
+        strike({ ...h, acc: push ? 1.1 : 0.84 }, notes.slice(-3), Math.min(0.5, (260 / beatMs) * (ppq / step)));
+      });
+    } else {
+      let step = [pulse, ppq / 2, ppq / 4][density];
+      // Two busy hands at once is a blur, so it takes the pace the track leaves free
+      if ((heard.busy[Math.floor(s.t / bar)] ?? 0) > 3 && step < ppq / 2) step = ppq / 2;
+      while ((step / ppq) * beatMs < 85) step *= 2;
+      const tones = [...notes, notes[0] + 12].filter((p) => p <= I.hi + 5);
+      const run = ['sad', 'dreamy', 'romantic', 'chill'].includes(want.mood) || tones.length < 4 ? [...tones, ...tones.slice(1, -1).reverse()] : tones;
+      gridHits(s, step, ctx).forEach((h, k) => out.push({ t: h.t, end: Math.min(s.end, h.t + step * clamp(mood.legato * 1.05, 0.5, 1)), p: run[k % run.length], acc: h.t % pulse === 0 ? 1.03 : 0.93, c: s.c, k: 0, of: 1 }));
+    }
+  });
+  return out;
+}
+
+// Which notes of each chord, and in what order from the bottom, so that every voice moves little
+function voicings(spans, ctx) {
+  const { heard, I, density, mood, manner, line, shift, hasBass, others, want, tally } = ctx;
+  const lo = I.lo + shift;
+  const hi = I.hi + shift;
+  const size = line === 'held' || line === 'arp' ? clamp([2, I.size > 3 ? 4 : 3, 4][density] - (I.size < 4 && density === 2 ? 1 : 0), 2, 4) : clamp(I.size, 2, density ? 4 : 3);
+  const center = I.center + shift + mood.shift;
+  const open = line === 'held' && size > 2 && (mood.open ?? ['cinematic', 'classical', 'ballad'].includes(want.style));
+  const rich = density > 0 && line !== 'short' && (manner.rich || (mood.colour ?? []).length > 0);
+  const rows = spans.map((s) => {
+    const { c } = s;
+    const beats = Math.max(0.5, (s.end - s.t) / heard.ppq);
+    const tones = tonesOf(c);
+    const at = (test) => tones.find((_, i) => test(c.iv[i] % 12, c.iv[i]));
+    const third = at((v) => v === 3 || v === 4);
+    const seventh = at((v) => v === 10 || v === 11);
+    const weight = new Map(tones.map((p) => [p, rubPc(heard, p, s) / beats]));
+    const pcs = [...tones];
+    if (rich) {
+      // A seventh or ninth, only if it's in the key and nothing in the track is a semitone from it
+      const scale = scaleAt(heard, c, s.t);
+      const wants = manner.rich ? [10, 11, 14] : (mood.colour ?? []).flatMap((x) => (x === 7 ? [10, 11] : [14]));
+      for (const v of wants) {
+        const p = mod12(c.root + v);
+        if (pcs.length > 4 || pcs.includes(p) || !scale.has(p) || (v < 12 && seventh !== undefined) || tones.some((x) => mod12(p - x) === 1) || rubPc(heard, p, s) > 0.12) continue;
+        if (v === 11 && c.root !== heard.key.tonic && mod12(c.root - heard.key.tonic) !== 5) continue;
+        pcs.push(p);
+        weight.set(p, 0);
+        tally.added = (tally.added ?? 0) + 1;
+      }
+    }
+    const tune = heard.tune.filter((n) => n.t < s.end && n.until > s.t);
+    const top = tune.length ? tune.reduce((a, n) => a + n.p, 0) / tune.length : null;
+    const pool = [];
+    for (let p = Math.max(lo, center - 24); p <= Math.min(hi, center + 21); p++) if (pcs.includes(mod12(p))) pool.push(p);
+    const all = [];
+    const take = (from, got) => {
+      if (got.length === size) { all.push(got); return; }
+      for (let i = from; i < pool.length; i++) {
+        const p = pool[i];
+        const was = got.at(-1);
+        if (was !== undefined) {
+          const gap = p - was;
+          if (gap > (got.length === 1 ? 16 : 12)) break; // only the lowest voice may stand apart
+          if (gap < (p > 59 ? 2 : 3) || muddy(was, p)) continue;
+        } else if (hasBass && muddyOver(c.bass, p)) continue;
+        take(i + 1, [...got, p]);
+      }
+    };
+    take(0, []);
+    const judged = all.map((v) => {
+      const has = v.map(mod12);
+      const n = (p) => has.filter((x) => x === p).length;
+      let cost = Math.abs(v.reduce((a, b) => a + b, 0) / size - center) * 0.16;
+      if (third !== undefined && !n(third)) cost += 3;
+      if (seventh !== undefined && !n(seventh)) cost += 1.6;
+      if (third === undefined && c.iv.length > 2 && !n(tones[1])) cost += 2; // what makes it a sus
+      if (!n(c.root)) cost += hasBass ? 0.25 : 1.4;
+      if (third !== undefined && n(third) > 1) cost += 0.9;
+      if (seventh !== undefined && n(seventh) > 1) cost += 1.5;
+      for (const p of has) cost += (weight.get(p) ?? 0) * 1.6 + (tones.includes(p) ? 0 : 0.1);
+      const span = v.at(-1) - v[0];
+      cost += open ? Math.max(0, 14 - span) * 0.12 : Math.max(0, span - 14) * 0.1;
+      // Below the tune, or clear above it, but not on top of it
+      if (top !== null && line !== 'arp') { const d = v.at(-1) - top; cost += d > -3 && d < 5 ? (1 - Math.abs(d - 1) / 4) * 1.3 : d >= 5 ? 0.5 : 0; }
+      return { v, cost };
+    }).sort((a, b) => a.cost - b.cost).slice(0, 40);
+    for (const x of judged) for (const p of x.v) x.cost += Math.min(2, (rub(heard, others, p, s.t, s.end) / beats) * 0.8);
+    judged.sort((a, b) => a.cost - b.cost).splice(20);
+    // Nothing fits, so whatever of the chord there is
+    return judged.length ? judged.map((x) => ({ ...x, s })) : [{ v: pool.slice(0, size).length ? pool.slice(-size) : [near(c.root, center, lo, hi)], cost: 9, s }];
+  });
+  const path = cheapest(rows, (a, b) => leading(a.v, b.v, manner.strict, a.s.c.bass, b.s.c.bass) * (a.s.end === b.s.t ? 1 : 0.3));
+  return path.map((x) => x.v);
+}
+
+// A chord's low third over its own bass note can be as muddy as one written out
+const muddyOver = (bass, p) => { const low = p - (mod12(p - bass) || 12); return low >= 40 && muddy(low, p) && p < 48; };
+// How long the track has notes a semitone from this one, in any octave
+function rubPc(heard, pc, s) {
+  let x = 0;
+  for (let b = Math.floor(s.t / heard.bar); b * heard.bar < s.end && b < heard.index.length; b++) for (const n of heard.index[b]) {
+    if ([1, 11].includes(mod12(n.p - pc))) x += Math.max(0, Math.min(n.end, s.end, (b + 1) * heard.bar) - Math.max(n.t, s.t, b * heard.bar));
+  }
+  return x / heard.ppq;
+}
+
+/** What it costs to go from one voicing to the next */
+function leading(a, b, strict, bassA, bassB) {
+  let cost = 0;
+  const n = Math.min(a.length, b.length);
+  let up = 0;
+  let down = 0;
+  for (let i = 0; i < n; i++) {
+    const d = b[i] - a[i];
+    cost += Math.abs(d) * 0.22 + (Math.abs(d) > 5 ? 0.8 : 0) - (d === 0 ? 0.5 : 0);
+    if (d > 0) up++;
+    if (d < 0) down++;
+    if (b[i] > (a[i + 1] ?? 128) || b[i] < (a[i - 1] ?? -1)) cost += 0.8; // voices crossing over
+  }
+  if (Math.max(up, down) === n && a.join() !== b.join()) cost += 0.6;
+  for (let i = 0; i < n; i++) {
+    if (b[i] === a[i]) continue;
+    for (let j = i + 1; j < n; j++) if ((b[j] - a[j]) * (b[i] - a[i]) > 0 && (a[j] - a[i]) % 12 === (b[j] - b[i]) % 12 && [0, 7].includes((b[j] - b[i]) % 12)) cost += 2 * strict;
+  }
+  // The outside voices are the ones that are heard
+  const [x, y] = [mod12(a.at(-1) - bassA), mod12(b.at(-1) - bassB)];
+  if (x === y && [0, 7].includes(x) && a.at(-1) !== b.at(-1)) cost += 0.8 * strict;
+  return cost;
+}
+
+// ---- Countermelody
+
+function counter(ctx) {
+  const { heard, chords, density, I, mood, shift, others, rand, manner } = ctx;
+  const { ppq, bar, pulse, tune } = heard;
+  const lo = I.lo + shift + 2;
+  const hi = I.hi + shift - 5;
+  const mid = tune.length ? tune.reduce((s, n) => s + n.p, 0) / tune.length : 72;
+  // It takes the register the tune leaves: under it where there's room, otherwise over it
+  const home = I.center + shift + mood.shift;
+  const center = Math.abs(home - mid) > 6 ? home : clamp(mid - 9 >= lo + 5 ? mid - 9 : mid + 10, lo + 5, hi - 5);
+  const on = tune.map((n) => n.t);
+  const quiet = (t, d) => !on.some((x) => x > t - ppq / 6 && x < t + d - ppq / 6);
+  const hits = [];
+  chords.forEach((c) => {
+    const step = density === 2 ? ppq / 2 : pulse;
+    const gap = [bar / 2, pulse, ppq / 2][density];
+    const arrives = { t: c.t, c, main: true };
+    if (!hits.length || c.t - hits.at(-1).t >= gap * 0.75 || density === 2) hits.push(arrives);
+    if (heard.free) return;
+    for (let k = Math.floor(c.t / step + EPS) + 1; k * step < c.end - ppq / 4; k++) {
+      const t = k * step;
+      if (t - hits.at(-1).t < gap - EPS) continue;
+      // It moves while the tune holds or rests, and holds while the tune moves
+      const open = quiet(t, step);
+      const strong = t % bar === 0 || (heard.meter[0] % 2 === 0 && t % (bar / 2) === 0);
+      if (density === 0 ? strong && t % bar === 0 : open || (strong && t - hits.at(-1).t >= bar / 2)) hits.push({ t, c, main: strong });
+    }
+  });
+  hits.forEach((h, i) => { h.end = Math.min(chords.at(-1).end, hits[i + 1]?.t ?? h.c.end, h.t + bar * 2); if (hits[i + 1] && hits[i + 1].t > h.end) h.end = Math.min(h.end, h.c.end); });
+  let k = 0;
+  for (const h of hits) { while (tune[k + 1] && tune[k + 1].t <= h.t + ppq / 8) k++; h.over = tune[k] && tune[k].t <= h.t + ppq / 8 && tune[k].until > h.t ? tune[k].p : null; }
+  const rows = hits.map((h) => {
+    const tones = tonesOf(h.c);
+    const scale = scaleAt(heard, h.c, h.t);
+    const long = h.end - h.t >= pulse * 1.5;
+    const beats = (h.end - h.t) / ppq;
+    const row = [];
+    for (let p = lo; p <= hi; p++) {
+      const pc = mod12(p);
+      const known = tones.indexOf(pc);
+      if (known < 0 && (!scale.has(pc) || h.main || long)) continue;
+      // Thirds and sevenths say most about a chord
+      let cost = Math.abs(p - center) * 0.08 + rand() * 0.35 + (known < 0 ? 0.35 : [3, 4, 10, 11].includes(h.c.iv[known] % 12) ? 0 : h.c.iv[known] === 0 ? 0.45 : 0.3);
+      if (h.over !== null) { const d = Math.abs(p - h.over); cost += d === 0 ? 2.5 : d % 12 === 0 ? 1 : d < 3 ? 1.5 : [3, 4, 8, 9].includes(d % 12) ? -0.25 : 0; }
+      cost += Math.min(4, (rub(heard, others, p, h.t, h.end) / Math.max(0.5, beats)) * 2.2);
+      row.push({ p, h, cost, known: known >= 0 });
+    }
+    return row.length ? row : [{ p: near(h.c.root, center, lo, hi), h, cost: 5, known: true }];
+  });
+  const path = cheapest(rows, (a, b) => {
+    const d = b.p - a.p;
+    const jump = Math.abs(d);
+    let cost = jump === 0 ? 1.3 : jump <= 2 ? 0 : jump <= 4 ? 0.35 : jump <= 7 ? 0.9 : jump === 12 ? 2 : 1.5 + jump * 0.25;
+    if (jump === 6) cost += 1;
+    if ((!a.known || !b.known) && jump > 2) cost += 4;
+    if (a.h.over !== null && b.h.over !== null) {
+      const t = b.h.over - a.h.over;
+      if (t * d < 0) cost -= 0.3;
+      // Moving in step with the tune at a fifth or octave makes one line of two
+      if (t * d > 0 && [0, 7].includes(mod12(a.h.over - a.p)) && mod12(a.h.over - a.p) === mod12(b.h.over - b.p)) cost += 1.5 * Math.max(0.5, manner.strict);
+    }
+    return cost;
+  });
+  return path.map(({ p, h, known }) => ({ t: h.t, end: h.t + (h.end - h.t) * clamp(0.6 + mood.legato * 0.4, 0.5, 1), p, acc: h.main ? 1.02 : known ? 0.95 : 0.9, c: h.c }));
+}
+
+// ---- Playing it
+
+function perform(raw, ctx, opts) {
+  const { heard, I, want, mood, line, rand, manner, tally } = ctx;
+  const { ppq, length, groups, grid, free, bar, pulse } = heard;
+  const ms = opts.msPerTick;
+  // The off-beat goes where the track puts it. With none to hear, where the style does.
+  const offs = groups.filter((g) => Math.abs((g.on / ppq) % 1 - 0.5) < 0.2).length;
+  const swing = pulse === ppq * 1.5 || free ? 0.5 : grid.swing ?? (['3', '6'].includes(grid.id) && manner.swing ? 2 / 3 : offs < 4 ? manner.swing ?? 0.5 : 0.5);
+  const bend = (t) => { if (swing === 0.5) return t; const n = Math.floor(t / ppq + EPS); const x = Math.max(0, t / ppq - n); return (n + (x < 0.5 ? x * 2 * swing : swing + (x - 0.5) * 2 * (1 - swing))) * ppq; };
+
+  // How far from the line the player is, there and then
+  let j = 0;
+  const reach = free ? ppq * 0.6 : ppq * 0.13;
+  const lag = (t) => {
+    while (j && groups[j].t > t) j--;
+    while (groups[j + 1] && Math.abs(groups[j + 1].t - t) <= Math.abs(groups[j].t - t)) j++;
+    const g = groups[j];
+    if (Math.abs(g.t - t) < reach) return g.t - t; // land with it
+    if (free) return 0;
+    let sum = 0;
+    let all = 0.6;
+    for (let k = Math.max(0, j - 3); k <= Math.min(groups.length - 1, j + 3); k++) { const w = Math.exp(-(((groups[k].t - t) / ppq) ** 2) / 2); sum += w * clamp(groups[k].t - groups[k].on, -reach, reach); all += w; }
+    return sum / all;
+  };
+  const starts = [...new Set(raw.map((n) => n.t))].sort((a, b) => a - b);
+  const early = wander(rand, PIANO.noteLag);
+  const touch = wander(rand, PIANO.touchLag);
+  const loose = I.bass ? 4 : I.fade ? 8 : 6;
+  const place = new Map(starts.map((t) => { const at = bend(t); return [t, { t: at + lag(at) + (clamp(early(), -2, 2) * loose) / ms(at), v: touch() * 4 }]; }));
+  const moved = (t) => { const at = bend(t); return at + (free ? 0 : lag(at)); };
+
+  // The band breathes with the track: where it's soft, so is this
+  const level = (t) => {
+    const x = t / bar - 0.5;
+    const b = Math.floor(x);
+    const of = (k) => heard.loud[clamp(k, 0, heard.loud.length - 1)] ?? heard.usual;
+    return of(b) + (of(b + 1) - of(b)) * (x - b);
+  };
+  const mids = raw.reduce((s, n) => s + n.p, 0) / (raw.length || 1);
+  let notes = raw.map((n) => {
+    const at = place.get(n.t);
+    const ends = moved(n.end);
+    const spread = n.of > 1 ? clamp(gauss(rand) * (I.fade ? 7 : 5), -14, 14) / ms(n.t) : 0;
+    const strum = want.inst === 'guitar' || !n.of || n.of < 2 ? 0 : n.k === n.of - 1 ? Math.min(0, spread) : spread; // the top one is never last
+    const t = clamp(Math.round(at.t + strum), 0, length - 2);
+    const beat = n.t % bar < EPS ? 1.04 : n.t % pulse < EPS ? 1 : 0.94;
+    // A little under the track it's there for
+    const base = I.vel - 4 + mood.vel * 0.8 + clamp((level(n.t) - 72) * 0.5, -20, 16);
+    const v = base * (1 + (n.acc * beat - 1) * mood.range) + at.v + clamp((n.p - mids) * 0.2, -4, 4) + (n.of > 2 && n.k === n.of - 1 ? 4 : 0);
+    return { t, d: Math.max(20, Math.round(ends - t)), p: n.p, v: clamp(Math.round(v), 1, 127) };
+  });
+  notes = tidy(notes.filter((n) => n.t < length), length);
+  if (I.bass || line === 'counter') for (let i = 0; i + 1 < notes.length; i++) notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
+
+  let curve = [];
+  if (opts.fades !== 0) {
+    const made = shapePart(notes, { inst: want.inst, amount: opts.fades ?? 1, ppq, length, msPerTick: ms, rand });
+    notes = tidy(made.notes, length);
+    curve = made.curve;
+  }
+  const cc = curve.map((e) => ({ t: e.t, cc: opts.fadeCc ?? 11, v: e.v }));
+  if (I.pedal && line !== 'short') cc.push(...foot(ctx, moved, opts));
+  cc.sort((a, b) => a.t - b.t);
+  return { line, notes, cc, curve, says: describe(notes, ctx, tally) };
+}
+
+// The pedal, taken up just after each chord lands and down again once it's clear
+function foot({ heard, chords, rand }, moved, { msPerTick: ms, pedalOut = 64 }) {
+  const moves = [];
+  chords.forEach((c) => {
+    const t = moved(c.t);
+    const lift = t + clamp(PIANO.pedalLift + gauss(rand) * 12, 0, 50) / ms(t);
+    const press = t + (140 + clamp(gauss(rand), -1.5, 1.5) * 25) / ms(t);
+    if (moves.at(-1)?.down) moves.push({ t: Math.max(moves.at(-1).t + 1, Math.round(lift)), down: false });
+    if (press < moved(c.end) - 1) moves.push({ t: Math.max((moves.at(-1)?.t ?? 0) + 1, Math.round(press)), down: true });
+    if (!chords.some((x) => x.t === c.end) && moves.at(-1)?.down) moves.push({ t: Math.max(moves.at(-1).t + 1, Math.round(moved(c.end))), down: false });
+  });
+  return footwork(moves.filter((m) => m.t <= heard.length), { song: { pedal: { cc: pedalOut, on: 127, off: 0, smooth: true } }, ms: (n) => n / ms(0), length: heard.length + 1 });
+}
+
+function describe(notes, { heard, line, want, manner }, tally) {
+  if (!notes.length) return ['Nothing to play here.'];
+  const flats = usesFlats(heard.key);
+  const name = (p) => `${noteName(p, flats)}${Math.floor(p / 12) - 1}`;
+  const ps = notes.map((n) => n.p);
+  const out = [`${LINES[line]}, ${notes.length} note${notes.length === 1 ? '' : 's'}, ${name(Math.min(...ps))} to ${name(Math.max(...ps))}.`];
+  if (tally.tied) out.push(`${tally.tied} note${tally.tied === 1 ? '' : 's'} held on into the next chord.`);
+  if (tally.added) out.push('Sevenths and ninths added where the track leaves room.');
+  if (heard.free && want.line !== 'auto' && want.line !== line) out.push('The track has no steady beat, so it keeps to the chords.');
+  if (manner.beat && BEATS[manner.beat].meter[1] === 4 && heard.meter.join() !== '4,4' && ['groove', 'rhythm'].includes(line)) out.push(`The style’s rhythm is in 4/4, so this uses one that suits ${heard.meter.join('/')}.`);
+  return out;
+}
+
+return { LINES, linesFor, ACCOMPANISTS, MANNERS, FEELINGS, lineFor, muddy, accompany, leading };
 })();
 const mixModule = (() => {
 // Turns what the plug-in measured on each track into mixing pointers. Where the numbers come
@@ -2510,6 +3608,10 @@ const { fixBand, GRIDS } = fixModule;
 const { describe } = reportModule;
 const { songFile } = midiModule;
 const { readMidi, guessInstrument } = readModule;
+const { createAbout, createStart, createSuggest, createRead, createPlay, createSave } = createModule;
+const { fitSketch } = fitModule;
+const { listen, chordText, useChords, describeListening } = listenModule;
+const { accompany, lineFor, linesFor, LINES, MANNERS, FEELINGS, ACCOMPANISTS } = accompanyModule;
 const { mixPointers, mixRoles } = mixModule;
 const { masterSteps, masterGoals } = masterModule;
 
@@ -2518,6 +3620,14 @@ const notes = (l) => l.map(([t, d, p, v]) => ({ t, d, p, v }));
 const cc = (l) => l.map(([t, n, v]) => ({ t, cc: n, v }));
 const flatNotes = (l) => l.map((n) => [n.t, n.d, n.p, n.v]);
 const flatCc = (l) => l.map((e) => [e.t, e.cc, e.v]);
+const clock = (tempos) => {
+  let k = 0;
+  return (t) => {
+    while (k && tempos[k].t > t) k--;
+    while (tempos[k + 1]?.t <= t) k++;
+    return (tempos[k]?.us ?? 500000) / PPQ / 1000;
+  };
+};
 
 const about = () => JSON.stringify(Object.entries(INSTRUMENTS).map(([id, I]) => ({ id, name: I.name, pedal: !!I.pedal, fades: hasFades(id), shaped: hasFades(id) || !!I.bass || id === 'guitar' })));
 
@@ -2525,12 +3635,7 @@ const about = () => JSON.stringify(Object.entries(INSTRUMENTS).map(([id, I]) => 
 function fix(json) {
   const { length, bar, tempos, amount, grid, pedalIn, pedalOut, fadeCc, parts } = JSON.parse(json);
   const names = parts.map((p) => (INSTRUMENTS[p.inst] ? p.inst : guessInstrument({ channel: p.channel, program: null, name: p.name, notes: notes(p.notes) })));
-  let k = 0;
-  const msPerTick = (t) => {
-    while (k && tempos[k].t > t) k--;
-    while (tempos[k + 1]?.t <= t) k++;
-    return tempos[k].us / PPQ / 1000;
-  };
+  const msPerTick = clock(tempos);
   const done = fixBand(parts.map((p, i) => ({ notes: notes(p.notes), cc: cc(p.cc), inst: names[i], pedal: p.pedal, fades: p.fades, fadeCc, early: p.early })), {
     amount, pedal: true, grid: GRIDS[grid] ? grid : 'auto', pedalIn, pedalOut: { cc: pedalOut }, ppq: PPQ, length, msPerTick, bar,
   });
@@ -2571,6 +3676,42 @@ const master = (json) => masterSteps(json);
 const roles = () => mixRoles();
 const goals = () => masterGoals();
 
-return { about, fix, open, save, mix, master, roles, goals };
+// The Create page. The build can't pass exports on, so each is wrapped.
+const choices = () => createAbout();
+const start = (id) => createStart(id);
+const suggest = (json) => createSuggest(json);
+const read = (json) => createRead(json);
+const play = (json) => createPlay(json);
+const saveMade = (json) => createSave(json);
+const fit = (json) => fitSketch(json);
+
+// The Accompany page: what a new part can be, what the track is, and the part itself
+const named = (table) => Object.entries(table).map(([id, v]) => ({ id, name: v.name }));
+const accompanists = () => JSON.stringify({
+  moods: named(FEELINGS), styles: named(MANNERS),
+  instruments: ACCOMPANISTS.map((id) => ({ id, name: INSTRUMENTS[id].name, bass: !!INSTRUMENTS[id].bass, lines: linesFor(id).map((l) => ({ id: l, name: LINES[l] })) })),
+});
+
+// Chords that were typed stand in for the ones it heard. If they can't be read, says so and keeps to its own.
+function hear({ parts, bar, meter, length, pedalIn, chords }) {
+  const heard = listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn });
+  if (!chords?.trim()) return { heard, wrong: '' };
+  try { return { heard: useChords(heard, chords), wrong: '' }; } catch (e) { return { heard, wrong: e.message }; }
+}
+
+function listenTo(json) {
+  const { heard, wrong } = hear(JSON.parse(json));
+  return JSON.stringify({ text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1 });
+}
+
+/** want: the part, as accompany() has it. others: notes of the other new parts, and whether one is a bass. */
+function addPart(json) {
+  const ask = JSON.parse(json);
+  const { heard } = hear(ask);
+  const r = accompany(heard, ask.want, { msPerTick: clock(ask.tempos), fadeCc: ask.fadeCc, pedalOut: ask.pedalOut, others: ask.others.flatMap((o) => notes(o)), bass: ask.bass });
+  return JSON.stringify({ line: lineFor(ask.want), notes: flatNotes(r.notes), cc: flatCc(r.cc), says: r.says });
+}
+
+return { about, fix, open, save, mix, master, roles, goals, choices, start, suggest, read, play, saveMade, fit, accompanists, listenTo, addPart };
 })();
 globalThis.midigen = pluginModule;
