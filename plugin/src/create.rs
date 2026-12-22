@@ -181,6 +181,8 @@ pub struct Made {
     pub meter: (i32, i32),
     pub text: String,
     pub palette: Vec<String>,
+    /// The notes a chord can have in the bass, spelled for the key
+    pub basses: Vec<String>,
     pub chords: Vec<Placed>,
     pub pedal: String,
     pub parts: Vec<MadePart>,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
+import { overBass, bassNames, chordsBefore, parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
 import { generate, starterSong, newPart, setStyle, suggest, barOf, unitOf } from '../src/engine.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn, playingOf } from '../src/presets.js';
 import { toMidi } from '../src/midi.js';
@@ -346,4 +346,28 @@ test('the way of playing is recognised, and quick runs lift the pedal', () => {
     assert.equal(playingOf(song), playing);
     assert.equal(song.parts[0].pedal, playing !== 'fancy');
   }
+});
+
+test('a chord can have any bass note, typed or picked', () => {
+  const named = (t) => parseProgression(t, 4).chords.map((c) => c.n);
+  for (const t of ['G/F#', 'G / F#', 'G/ F#', 'G /F#']) assert.deepEqual(named(`C | ${t} | Em`), ['C', 'G/F#', 'Em'], t);
+  assert.deepEqual(named('C6/9 | G / / / | D'), ['C6/9', 'G', 'D']);
+  assert.equal(overBass('G', 'F#'), 'G/F#');
+  assert.equal(overBass('G / B', 'F#'), 'G/F#');
+  assert.equal(overBass('C6/9', 'E'), 'C6/9/E');
+  assert.equal(overBass('G/F#', ''), 'G');
+  for (const mode of ['major', 'minor']) for (let tonic = 0; tonic < 12; tonic++) {
+    bassNames({ tonic, mode }).forEach((n, pc) => assert.equal(parseChord(overBass('G', n)).bass, pc));
+  }
+  const song = starterSong('lateNight');
+  song.chords = parseProgression('G | G/F# | Em', 4).chords;
+  song.parts = [newPart('bass', 1)];
+  const r = generate(song);
+  const c = r.chords[1];
+  assert.equal(r.parts[0].notes.find((n) => n.t >= c.tick - 60 && n.t < c.end - 60).p % 12, 6);
+});
+
+test('finds the chord at the text cursor', () => {
+  const text = 'G | G / F# Em7/D | NC';
+  for (const [caret, n] of [[0, 0], [1, 1], [4, 1], [5, 2], [10, 2], [11, 2], [12, 3], [16, 3], [21, 4]]) assert.equal(chordsBefore(text, caret), n, `at ${caret}`);
 });

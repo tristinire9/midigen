@@ -42,6 +42,8 @@ pub struct CreatePage {
     asked: bool,
     /// The chord being edited
     picked: usize,
+    /// The text cursor is ahead of every chord, so the next one added goes there
+    first: bool,
     /// The part whose details are open
     open: Option<u32>,
     /// Chords as they're being typed
@@ -99,9 +101,41 @@ fn restyle(c: &Choices, p: &mut Player, style: String) {
     p.style = style;
 }
 
+/// A chord's name and the bass note written after it, if any: G/F# is G and F#, and C6/9 has none
+fn split_bass(name: &str) -> (&str, &str) {
+    match name.rsplit_once('/') {
+        Some((chord, bass)) if bass.trim().starts_with(|c: char| matches!(c, 'A'..='G' | 'a'..='g')) => (chord.trim(), bass.trim()),
+        _ => (name.trim(), ""),
+    }
+}
+
+/// How many of the chords in a text start before the cursor, as `chordsBefore` in `src/theory.js`
+fn chords_before(text: &str, cursor: usize) -> usize {
+    let (mut n, mut at, mut inside, mut slash) = (0, 0, false, false);
+    for c in text.chars() {
+        if at >= cursor {
+            break;
+        }
+        at += 1;
+        if c.is_whitespace() || c == '|' {
+            inside = false;
+            // A slash with a space after it still waits for its bass note
+            slash &= c == ' ';
+            continue;
+        }
+        // Anything that can't begin a chord is skipped when the text is read
+        if !inside && !slash && matches!(c, 'A'..='G' | 'a'..='g' | '%' | 'N' | 'n' | 'R' | 'r') {
+            n += 1;
+        }
+        inside = true;
+        slash = c == '/';
+    }
+    n
+}
+
 impl CreatePage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
-        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: 0, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, at: None }
+        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: 0, first: false, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, at: None }
     }
 
     /// Notices changes, whoever made them, so they can be undone. One drag of a slider is one step.
@@ -218,7 +252,9 @@ impl CreatePage {
             let start = (s.bar - 1).max(0) * self.shared.bar();
             let now = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) * 960.0 - start as f64;
             let head = (s.plays && now >= 0.0 && now < m.whole as f64).then(|| now % m.length.max(1) as f64);
-            stage(ui, tune, m, &mut self.picked, head);
+            if stage(ui, tune, m, &mut self.picked, head) {
+                self.first = false;
+            }
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -274,10 +310,17 @@ impl CreatePage {
         let beat = c.beats.iter().find(|b| b.id == tune.beat);
         let (bar, unit) = beat.map_or((4.0, 1.0), |b| (b.bar, b.unit));
         let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
-        let r = ui.add(TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)));
+        let out = TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)).show(ui);
+        let r = out.response.response;
         r.clone().on_hover_text("Bars split by |   % repeats   C:3 lasts 3 beats   NC is silence");
         if r.changed() {
             let _ = self.jobs.send(Job::Read(text.clone()));
+        }
+        if let Some(cursor) = out.cursor_range.filter(|_| r.has_focus()) {
+            // The chord the cursor is in or after is the selected one, so a chord added goes in at the cursor
+            let n = chords_before(&text, cursor.primary.index.0);
+            self.first = n == 0;
+            self.picked = n.saturating_sub(1).min(tune.chords.len().saturating_sub(1));
         }
         self.typed = r.has_focus().then_some(text);
         ui.horizontal_wrapped(|ui| {
@@ -298,9 +341,10 @@ impl CreatePage {
             soft(ui, "Add");
             for n in &m.palette {
                 if ui.button(n).clicked() {
-                    let at = (self.picked + 1).min(tune.chords.len());
+                    let at = if self.first { 0 } else { (self.picked + 1).min(tune.chords.len()) };
                     tune.chords.insert(at, Chord { n: n.clone(), len: bar, nudge: 0.0 });
                     self.picked = at;
+                    self.first = false;
                 }
             }
         });
@@ -310,6 +354,19 @@ impl CreatePage {
         ui.horizontal(|ui| {
             ui.label("Chord");
             ui.add(TextEdit::singleline(&mut chord.n).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
+            ui.label("Bass");
+            let (plain, bass) = split_bass(&chord.n);
+            let (plain, bass) = (plain.to_string(), bass.to_string());
+            ComboBox::from_id_salt("bass").width(64.0).height(260.0).selected_text(if bass.is_empty() { "Root" } else { &bass }).show_ui(ui, |ui| {
+                if ui.selectable_label(bass.is_empty(), "Root").clicked() {
+                    chord.n = plain.clone();
+                }
+                for b in &m.basses {
+                    if ui.selectable_label(*b == bass, b).clicked() {
+                        chord.n = format!("{plain}/{b}");
+                    }
+                }
+            }).response.on_hover_text("The note at the bottom of the chord, as in G/F#");
             ui.label(if unit == 0.5 { "Eighths" } else { "Beats" });
             let mut len = chord.len / unit;
             if ui.add(egui::DragValue::new(&mut len).range(0.5..=64.0).speed(0.05).max_decimals(2)).changed() {
@@ -329,6 +386,7 @@ impl CreatePage {
             if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
                 tune.chords.swap(i, i - 1);
                 self.picked = i - 1;
+                self.first = false;
             }
             if ui.add_enabled(i + 1 < many, egui::Button::new("Move right")).clicked() {
                 tune.chords.swap(i, i + 1);
@@ -557,8 +615,9 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
     ui.checkbox(&mut tune.programs, "Suggest sounds in saved files");
 }
 
-/// The chords, and the notes under them
-fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Option<f64>) {
+/// The chords, and the notes under them. Returns whether a chord was picked.
+fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Option<f64>) -> bool {
+    let mut chose = false;
     let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0 + crate::window::spare() * 0.5), Sense::hover());
     let paint = ui.painter().with_clip_rect(area);
     let scale = area.width() / m.length.max(1) as f32;
@@ -568,6 +627,7 @@ fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Opt
         let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
         if hit.clicked() {
             *picked = i;
+            chose = true;
         }
         let fill = if i == *picked { RED } else if hit.hovered() { LINE } else { FIELD };
         paint.rect_filled(r, 4.0, fill);
@@ -619,12 +679,28 @@ fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, picked: &mut usize, head: Opt
     if let Some(t) = head {
         paint.vline(area.left() + t as f32 * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
     }
+    chose
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::Engine;
+
+    #[test]
+    fn knows_the_chord_at_the_cursor() {
+        let text = "G | G / F# Em7/D | NC";
+        for (cursor, n) in [(0, 0), (1, 1), (4, 1), (5, 2), (10, 2), (11, 2), (12, 3), (16, 3), (21, 4), (99, 4)] {
+            assert_eq!(chords_before(text, cursor), n, "at {cursor}");
+        }
+    }
+
+    #[test]
+    fn splits_off_the_bass_note() {
+        for (name, want) in [("G/F#", ("G", "F#")), ("G / F#", ("G", "F#")), ("C6/9", ("C6/9", "")), ("C6/9/E", ("C6/9", "E")), ("Am7", ("Am7", ""))] {
+            assert_eq!(split_bass(name), want);
+        }
+    }
 
     #[test]
     fn parts_keep_what_makes_sense_when_they_change() {

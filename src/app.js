@@ -1,5 +1,5 @@
 // The page: keeps the song, draws it, and turns every change into new music.
-import { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } from './theory.js';
+import { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
 import { generate, starterSong, newPart, setStyle, suggest, songKey, barOf, unitOf } from './engine.js';
@@ -16,6 +16,7 @@ const STORE = 'midigen-song';
 let song = starterSong('lateNight');
 let result;
 let picked = 0;
+let first = false; // the text cursor is ahead of every chord, so the next one added goes there
 let zoom = 1;
 let takes = 0;
 let px = 40; // width of a quarter note
@@ -39,6 +40,7 @@ function change(fn, { tag = '', parts = true, text = true } = {}) {
   lastTag = tag;
   lastAt = now;
   future.length = 0;
+  first = false;
   fn(song);
   draw({ parts, text });
 }
@@ -48,6 +50,7 @@ function step(from, to) {
   to.push(JSON.stringify(song));
   song = JSON.parse(from.pop());
   lastTag = '';
+  first = false;
   draw();
 }
 
@@ -100,6 +103,12 @@ function drawEditor(unit) {
   put($('cName'), c.n);
   put($('cLen'), +(c.len / unit).toFixed(3));
   $('cLenLabel').textContent = unit === 0.5 ? 'Length in eighths' : 'Length in beats';
+  const chord = parseChord(c.n);
+  const names = bassNames(result.key);
+  $('bassOf').textContent = c.n || 'empty';
+  $('bass').disabled = !chord || !!chord.rest;
+  html('bass', options([['', chord && !chord.rest ? 'Its own root' : 'None'], ...names.map((n) => [n, n])]));
+  $('bass').value = chord && !chord.rest && chord.bass !== chord.root ? names[chord.bass] : '';
   const n = Math.round(c.nudge * 8);
   $('cNudge').value = n;
   $('cNudge').disabled = picked === 0;
@@ -251,8 +260,20 @@ on('cDel', 'click', () => change((s) => { s.chords.splice(picked, 1); }));
 on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
 on('palette', 'click', (e) => {
   const n = e.target.dataset.n;
-  if (n) change((s) => { s.chords.splice(picked + 1, 0, { n, len: barOf(s.beat), nudge: 0 }); picked += 1; });
+  if (!n) return;
+  const at = first ? 0 : picked + 1;
+  change((s) => { s.chords.splice(at, 0, { n, len: barOf(s.beat), nudge: 0 }); picked = at; });
 });
+on('bass', 'change', (e) => change((s) => { s.chords[picked].n = overBass(s.chords[picked].n, e.target.value); }, { parts: false }));
+// The chord the text cursor is in or after is the selected one, so a chord added goes in at the cursor
+function follow() {
+  const n = chordsBefore($('text').value, $('text').selectionEnd);
+  const was = picked;
+  first = n === 0;
+  picked = within(n - 1, 0, song.chords.length - 1);
+  return picked !== was;
+}
+for (const type of ['click', 'keyup', 'select']) on('text', type, () => { if (follow()) draw({ parts: false, text: false }); });
 on('text', 'input', (e) => {
   const { chords, bad } = parseProgression(e.target.value, barOf(song.beat), unitOf(song.beat));
   const note = bad.length ? `Can't read ${bad.join(', ')}` : chords.length ? '' : 'Write at least one chord';
@@ -261,6 +282,7 @@ on('text', 'input', (e) => {
     // Early and late chords keep their timing while the rest is rewritten
     chords.forEach((c, i) => { if (s.chords[i]?.n === c.n) c.nudge = s.chords[i].nudge; });
     s.chords = chords;
+    follow();
   }, { tag: 'text', parts: false, text: false });
   $('cMsg').textContent = note;
 });
@@ -274,6 +296,7 @@ on('chords', 'click', (e) => {
   const b = e.target.closest('[data-chord]');
   if (!b) return;
   picked = +b.dataset.chord;
+  first = false;
   draw({ parts: false });
 });
 on('chords', 'pointerdown', (e) => {
@@ -281,6 +304,7 @@ on('chords', 'pointerdown', (e) => {
   if (i === undefined) return;
   e.preventDefault();
   picked = +i;
+  first = false;
   const from = e.clientX;
   const was = song.chords[picked].len;
   const scale = px; // the lane rescales as the song grows; the drag shouldn't

@@ -86,6 +86,20 @@ function parseChord(symbol) {
   return { root, bass, iv: [...new Set(iv)].sort((a, b) => a - b) };
 }
 
+/** A chord symbol over another bass note: G over F# is G/F#. An empty note takes the bass off again. */
+function overBass(symbol, note) {
+  const plain = String(symbol).trim().replace(/\s*\/\s*[A-Ga-g][#b♯♭]?$/, '');
+  return note ? `${plain}/${note}` : plain;
+}
+
+/** The twelve notes to choose a bass from, spelled to suit the key */
+function bassNames(key) {
+  if (usesFlats(key)) return FLAT;
+  // With few sharps, Eb and Bb are far more usual than D# and A#
+  const few = [0, 7, 2].includes(mod12(key.tonic + (key.mode === 'minor' ? 3 : 0)));
+  return few ? SHARP.map((n, i) => (i === 3 || i === 10 ? FLAT[i] : n)) : SHARP;
+}
+
 /**
  * Lengths for n chords sharing a bar, each starting on a beat: two in 3/4 are 2 + 1, three
  * in 4/4 are 2 + 1 + 1. Beats are only divided when there are more chords than beats.
@@ -134,12 +148,13 @@ function rebar(chords, from, to) {
 /**
  * Reads a written progression. Bars are split by "|" or a new line, chords in a
  * bar share its beats, "%" repeats the last chord and "Am:3" lasts 3 beats.
- * barLen is in quarter notes; unit is the length of one beat in quarter notes.
+ * "G / F#" is one chord, as "G/F#" is. barLen is in quarter notes; unit is the length of one beat in quarter notes.
  */
 function parseProgression(text, barLen, unit = 1) {
   const chords = [];
   const bad = [];
   const tokens = (bar) => bar.trim().split(/\s+/).filter(Boolean);
+  text = text.replace(/([^\s|/])[ \t]*\/[ \t]*(?=[A-Ga-g])/g, '$1/');
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
@@ -153,6 +168,13 @@ function parseProgression(text, barLen, unit = 1) {
     }
   }
   return { chords, bad };
+}
+
+/** How many of the chords written in a text start before the cursor. One it's inside counts. */
+function chordsBefore(text, caret) {
+  let end = caret;
+  if (/[^\s|]/.test(text[caret - 1] ?? ' ')) while (/[^\s|]/.test(text[end] ?? ' ')) end++;
+  return parseProgression(text.slice(0, end), 4).chords.length;
 }
 
 function progressionText(chords, barLen, unit = 1) {
@@ -254,7 +276,7 @@ function near(pc, target, lo = 0, hi = 127) {
   return n;
 }
 
-return { mod12, noteName, parseChord, shareBar, rebar, parseProgression, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
+return { mod12, noteName, parseChord, overBass, bassNames, shareBar, rebar, parseProgression, chordsBefore, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
 })();
 const presetsModule = (() => {
 // What each instrument, mood, groove and beat means to the engine.
@@ -2229,7 +2251,7 @@ const createModule = (() => {
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
 // 960 ticks to a beat. A sketch is a song as generate() reads it, and its parts may each name
 // a channel (0 for the usual one).
-const { parseChord, parseProgression, progressionText, diatonic, keyName, rebar } = theoryModule;
+const { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar } = theoryModule;
 const { FADE_INPUTS } = shapeModule;
 const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
 const { generate, starterSong, suggest, songKey, barOf, unitOf, PPQ } = engineModule;
@@ -2302,6 +2324,7 @@ function createPlay(json) {
     key: keyName(r.key), length: (r.length / repeat) * K, whole: r.length * K, meter: r.meter,
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
+    basses: bassNames(songKey(sketch)),
     chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
