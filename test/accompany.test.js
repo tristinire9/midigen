@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generate, starterSong, newPart, rng } from '../src/engine.js';
-import { listen, chordText, useChords, describeListening } from '../src/listen.js';
+import { listen, chordText, useChords, placeChords, describeListening } from '../src/listen.js';
 import { accompany, linesFor, lineFor, leading, muddy, LINES, MANNERS, FEELINGS, ACCOMPANISTS } from '../src/accompany.js';
 import { accompanists, listenTo, addPart } from '../src/plugin.js';
 import { INSTRUMENTS, STARTERS } from '../src/presets.js';
@@ -182,16 +182,41 @@ test('it plays with the player: their timing, loudness and swing', () => {
   assert.ok(offs.length > 10 && offs.every((x) => Math.abs(x - 0.65) < 0.05), offs.map((x) => x.toFixed(2)).join(' '));
 });
 
-test('follows a player with no beat by their chords alone', () => {
+test('follows a player with no beat by what they strike', () => {
   const r = rng(4);
   let t = 0;
   const notes = [...four, ...four, ...four].flatMap((c) => { t += 1700 + Math.floor(r() * 2100); return block(t, 1500, ...c); });
   const h = hear(notes, { length: Math.ceil((t + 1600) / 3840) * 3840 });
   assert.ok(h.free);
-  const a = accompany(h, want('bass', { line: 'walking' }), ms);
-  assert.equal(a.line, 'roots');
+  const a = accompany(h, want('bass', { line: 'roots' }), ms);
   assert.ok(a.notes[0].t > notes[0].t - 60, 'and waits for them to start');
   assert.ok(a.notes.filter((n) => notes.some((m) => Math.abs(m.t - n.t) < 60)).length / a.notes.length > 0.75, 'it lands where they do');
+
+  // With more struck inside each chord, there's more for a style to do
+  const inside = notes.flatMap((n) => [n, { ...n, t: n.t + 520, d: 400 }, { ...n, t: n.t + 1130, d: 400 }]).sort((x, y) => x.t - y.t);
+  const busy = hear(inside, { length: h.length });
+  assert.ok(busy.free);
+  const strikes = [...new Set(inside.map((n) => n.t))];
+  const count = (w) => {
+    const { notes: made } = accompany(busy, w, ms);
+    assert.ok(made.filter((n) => strikes.some((t) => Math.abs(t - n.t) < 70)).length / made.length > 0.9, `${w.line} ${w.style}`);
+    return made.length;
+  };
+  assert.ok(count(want('bass', { line: 'walking', density: 2 })) > count(want('bass', { line: 'roots', density: 0 })) * 1.5);
+  assert.ok(count(want('strings', { style: 'rock' })) > count(want('strings')) * 1.5);
+});
+
+test('chords can be laid out, and each have a style', () => {
+  const h = hear(four.flatMap((c, b) => block(b * 3840, 3700, ...c)));
+  const lay = (...l) => l.map(([n, from, to, style]) => ({ n, from, to, style }));
+  const g = placeChords(h, lay(['C', 0, 2000], ['Q7', 2000, 3840], ['Am', 3840, 7680, 'jazz']));
+  assert.deepEqual(g.chords.map((c) => [c.n, c.t, c.end, !!c.rest]), [['C', 0, 2000, false], ['Q7', 2000, 3840, true], ['Am', 3840, 7680, false], ['F', 7680, 11520, false], ['G', 11520, 15360, false]], 'music past the last keeps its own');
+  const plain = accompany(h, want('bass', { line: 'roots' }), ms);
+  const mixed = accompany(placeChords(h, lay(['C', 0, 3840], ['Am', 3840, 7680, 'jazz'], ['F', 7680, 11520], ['G', 11520, 15360])), want('bass', { line: 'roots' }), ms);
+  const per = (a) => [0, 1, 2, 3].map((b) => a.notes.filter((n) => Math.floor((n.t + 200) / 3840) === b).length);
+  assert.deepEqual([per(plain), per(mixed)], [[1, 1, 1, 1], [1, 4, 1, 1]], 'only that chord walks');
+  assert.match(mixed.says.join(' '), /1 chord has a style of its own/);
+  for (const inst of ACCOMPANISTS) for (const style of Object.keys(MANNERS)) assert.ok(accompany(placeChords(h, lay(['C', 0, 3840], ['Am', 3840, 9000, style])), want(inst), ms).notes.length);
 });
 
 test('chords can be put right', () => {
@@ -212,6 +237,11 @@ test('answers the plug-in', () => {
   const flat = (n) => [n.t, n.d, n.p, n.v];
   const ask = { parts: [{ inst: 'piano', notes: four.flatMap((c, b) => block(b * 3840, 3700, ...c)).map(flat), cc: [] }], bar: 3840, meter: [4, 4], length: 15360, pedalIn: 64, chords: '' };
   assert.deepEqual([JSON.parse(listenTo(JSON.stringify(ask))).text, JSON.parse(listenTo(JSON.stringify({ ...ask, chords: 'H9' }))).wrong.includes('H9')], ['C | Am | F | G', true]);
+  const own = [{ n: 'C', from: 0, to: 3840, style: '' }, { n: 'Dm7/G', from: 3840, to: 15360, style: 'jazz' }];
+  const laid = JSON.parse(listenTo(JSON.stringify({ ...ask, own })));
+  assert.deepEqual(laid.chords, own.map((c) => ({ ...c, ok: true })));
+  assert.deepEqual([laid.palette.slice(0, 7), laid.basses.length, laid.strikes, laid.length], [['C', 'Dm', 'Em', 'F', 'G', 'Am', 'Bdim'], 12, [], 15360]);
+  assert.equal(JSON.parse(listenTo(JSON.stringify(ask))).text, 'C | Am | F | G', 'and what it heard is still there');
   const more = { ...ask, tempos: [{ t: 0, us: 600000 }, { t: 7680, us: 500000 }], fadeCc: 1, pedalOut: 66, others: [], bass: false };
   const s = JSON.parse(addPart(JSON.stringify({ ...more, want: want('strings') })));
   assert.ok(s.cc.length && s.cc.every((e) => e[1] === 1));

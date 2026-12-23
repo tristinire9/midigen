@@ -14,6 +14,7 @@ pub mod edit;
 mod editpage;
 mod export;
 mod fixpage;
+pub mod laid;
 mod leave;
 pub mod meter;
 mod mixpage;

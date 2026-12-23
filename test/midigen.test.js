@@ -423,3 +423,17 @@ test('finds the chord at the text cursor', () => {
   const text = 'G | G / F# Em7/D | NC';
   for (const [caret, n] of [[0, 0], [1, 1], [4, 1], [5, 2], [10, 2], [11, 2], [12, 3], [16, 3], [21, 4]]) assert.equal(chordsBefore(text, caret), n, `at ${caret}`);
 });
+
+test('a chord is never unreadable while its bass note is being typed', () => {
+  for (const [before, after] of [['', ''], ['C | ', ' | Am'], ['C ', ' Am'], ['C ', ' Am7 | D']]) {
+    for (const typed of ['G', 'G/', 'G/F', 'G/F#']) {
+      const text = before + typed + after;
+      const { chords, bad } = parseProgression(text, 4);
+      assert.deepEqual(bad, [], text);
+      assert.equal(chords[before ? 1 : 0].n, typed.replace(/\/$/, ''), text);
+      assert.equal(chordsBefore(text, text.length), chords.length);
+    }
+  }
+  assert.deepEqual(parseProgression('G /', 4), { chords: [{ n: 'G', len: 4, nudge: 0 }], bad: [] });
+  assert.equal(overBass('G/', 'F#'), 'G/F#');
+});

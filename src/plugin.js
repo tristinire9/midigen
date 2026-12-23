@@ -9,7 +9,8 @@ import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
 import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } from './create.js';
 import { fitSketch } from './fit.js';
-import { listen, chordText, useChords, describeListening } from './listen.js';
+import { diatonic, bassNames, keyName, overBass, parseChord } from './theory.js';
+import { listen, chordText, useChords, placeChords, describeListening } from './listen.js';
 import { accompany, lineFor, linesFor, LINES, MANNERS, FEELINGS, ACCOMPANISTS } from './accompany.js';
 import { mixPointers, mixRoles } from './mix.js';
 import { masterSteps, masterGoals } from './master.js';
@@ -99,16 +100,33 @@ export const accompanists = () => JSON.stringify({
   instruments: ACCOMPANISTS.map((id) => ({ id, name: INSTRUMENTS[id].name, bass: !!INSTRUMENTS[id].bass, lines: linesFor(id).map((l) => ({ id: l, name: LINES[l] })) })),
 });
 
-// Chords that were typed stand in for the ones it heard. If they can't be read, says so and keeps to its own.
-function hear({ parts, bar, meter, length, pedalIn, chords }) {
-  const heard = listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn });
+// Listening is most of the work, and every change of a chord or a part asks about the same track again
+let last = { to: '', heard: null };
+// Chords the user laid out or typed stand in for the ones it heard. If typed ones can't be read, says so and keeps to its own.
+function hear({ parts, bar, meter, length, pedalIn, chords, own }) {
+  const to = JSON.stringify([parts, bar, meter, length, pedalIn]);
+  if (last.to !== to) last = { to, heard: listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn }) };
+  const { heard } = last;
+  if (own?.length) return { heard: placeChords(heard, own), wrong: '' };
   if (!chords?.trim()) return { heard, wrong: '' };
   try { return { heard: useChords(heard, chords), wrong: '' }; } catch (e) { return { heard, wrong: e.message }; }
 }
 
+// The key's own chords, then the ones used most here
+function paletteFor({ key, chords }) {
+  const often = new Map();
+  for (const c of chords) if (!c.rest) { const n = overBass(c.n); often.set(n, (often.get(n) ?? 0) + 1); }
+  return [...new Set([...diatonic(key), ...[...often].sort((a, b) => b[1] - a[1]).map(([n]) => n)])].slice(0, 16);
+}
+
+/** What the Accompany page shows of the track. A chord's edges can go to its strikes, or to steps of the beat if it has one. */
 export function listenTo(json) {
   const { heard, wrong } = hear(JSON.parse(json));
-  return JSON.stringify({ text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1 });
+  return JSON.stringify({
+    text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1, key: keyName(heard.key), length: heard.length,
+    chords: heard.chords.map((c) => ({ n: c.n, from: Math.round(c.t), to: Math.round(c.end), style: c.style ?? '', ok: !!parseChord(c.n) })),
+    palette: paletteFor(heard), basses: bassNames(heard.key), strikes: heard.free ? heard.groups.map((g) => g.on) : [],
+  });
 }
 
 /** want: the part, as accompany() has it. others: notes of the other new parts, and whether one is a bass. */

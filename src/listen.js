@@ -271,6 +271,24 @@ export function useChords(heard, text) {
   return { ...heard, chords: out, key: homeKey({ chords: out, keys: heard.keys }) };
 }
 
+/**
+ * Puts chords the user has laid out in place of the ones it heard: [{ n, from, to, style }], in ticks.
+ * One that can't be read is silent, with ok false. Music past the last of them keeps the chords it was heard with.
+ */
+export function placeChords(heard, list) {
+  const { length } = heard;
+  const out = [];
+  for (const { n, from, to, style } of list) {
+    if (from >= length) break;
+    const c = parseChord(n);
+    const at = { t: from, end: Math.min(length, to), n, ...(style ? { style } : {}) };
+    out.push(!c || c.rest ? { ...at, rest: true, ok: !!c } : { ...at, root: c.root, bass: c.bass, iv: c.iv });
+  }
+  const end = out.at(-1)?.end ?? 0;
+  for (const c of heard.chords) if (c.end > end) out.push({ ...c, t: Math.max(c.t, end) });
+  return { ...heard, chords: out, key: homeKey({ chords: out, keys: heard.keys }) };
+}
+
 /** What it noticed, in words */
 export function describeListening(h) {
   const out = [];
@@ -281,7 +299,7 @@ export function describeListening(h) {
   const join = h.joined > 0.8 ? 'smoothly' : h.joined < 0.5 ? 'with short notes' : 'with some space between notes';
   const pedal = h.pedalled < 0.1 ? 'without pedal' : h.clears > 0.6 ? 'with the pedal changing with the chords' : h.lifts < 2 ? 'with the pedal left down' : 'with the pedal';
   out.push(`Played ${touch}, ${join} and ${pedal}.`);
-  if (h.free) out.push('It wasn’t played to the song’s tempo, so new parts land where its notes do, and rhythmic ones keep to the chords.');
+  if (h.free) out.push('It wasn’t played to the song’s tempo, so new parts land where its notes do.');
   else if (h.grid.swing > 0.57) out.push('It swings, so new parts will too.');
   return out;
 }

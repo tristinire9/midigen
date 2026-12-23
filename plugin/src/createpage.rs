@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const COLOURS: [Color32; 6] = [
+pub const COLOURS: [Color32; 6] = [
     Color32::from_rgb(0xff, 0x61, 0x76), Color32::from_rgb(0x7a, 0xa9, 0xff), Color32::from_rgb(0xf0, 0xae, 0x48),
     Color32::from_rgb(0xb7, 0x97, 0xf5), Color32::from_rgb(0x4c, 0xc7, 0xcc), Color32::from_rgb(0xc9, 0xbf, 0xc3),
 ];
@@ -24,6 +24,10 @@ const OCTAVES: [(i32, &str); 5] = [(-2, "−2"), (-1, "−1"), (0, "Normal"), (1
 const GAPS: [(u32, &str); 4] = [(40, "40 ms, quick"), (90, "90 ms, connected"), (140, "140 ms, natural"), (220, "220 ms, dry")];
 const CHANGES: [(&str, &str); 3] = [("chord", "With each chord"), ("bar", "Every bar too"), ("half", "Every half bar too")];
 const SENDS: [(&str, &str); 2] = [("cc", "Pedal data"), ("notes", "Longer notes instead")];
+
+// Text boxes are known by name. By their place on the page, a message appearing above one would make
+// it another box, and what's being typed would be lost.
+const TEXT: &str = "chords";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -37,11 +41,11 @@ const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), 
 
 /// The selected chords. There's always at least one.
 #[derive(Clone, Debug, PartialEq)]
-struct Picked {
+pub struct Picked {
     /// The one clicked last
-    at: usize,
+    pub at: usize,
     /// All of them, that one included
-    all: BTreeSet<usize>,
+    pub all: BTreeSet<usize>,
 }
 
 impl Default for Picked {
@@ -51,7 +55,7 @@ impl Default for Picked {
 }
 
 impl Picked {
-    fn from(at: usize, count: usize) -> Self {
+    pub fn from(at: usize, count: usize) -> Self {
         Self { at, all: (at..at + count.max(1)).collect() }
     }
     fn first(&self) -> usize {
@@ -61,14 +65,14 @@ impl Picked {
         self.all.last().copied().unwrap_or(self.at)
     }
     /// Drops any that have gone
-    fn fit(&mut self, count: usize) {
+    pub fn fit(&mut self, count: usize) {
         self.all.retain(|i| *i < count);
         if !self.all.contains(&self.at) {
             *self = Self::from(self.all.first().copied().unwrap_or(self.at.min(count.saturating_sub(1))), 1);
         }
     }
     /// Shift takes everything from the last one clicked, and Ctrl or Cmd adds or drops one
-    fn click(&mut self, i: usize, shift: bool, command: bool) {
+    pub fn click(&mut self, i: usize, shift: bool, command: bool) {
         if shift {
             self.all = (self.at.min(i)..=self.at.max(i)).collect();
         } else if !command {
@@ -107,8 +111,8 @@ pub struct CreatePage {
     picked: Picked,
     /// The text cursor is ahead of every chord, so the next one added goes there
     first: bool,
-    /// How many chords start before the text cursor, while there is one
-    cursor: Option<usize>,
+    /// How many chords start before the text cursor, and how many there are, while there is a cursor
+    cursor: Option<(usize, usize)>,
     /// The part whose details are open
     open: Option<u32>,
     /// Chords as they're being typed
@@ -125,6 +129,17 @@ pub struct CreatePage {
 
 fn names<T>(list: &[T], of: impl Fn(&T) -> (&String, &String)) -> Vec<Named> {
     list.iter().map(|x| { let (id, name) = of(x); Named { id: id.clone(), name: name.clone() } }).collect()
+}
+
+/// A row of tabs
+pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, now: &mut T, list: &[(T, &str)]) {
+    for (tab, name) in list {
+        let on = *now == *tab;
+        let b = egui::Button::new(RichText::new(*name).color(if on { INK } else { SOFT })).fill(if on { FIELD } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, if on { SOFT } else { Color32::TRANSPARENT }));
+        if ui.add(b).clicked() {
+            *now = *tab;
+        }
+    }
 }
 
 /// `pick`, for choices kept as text
@@ -169,29 +184,32 @@ fn restyle(c: &Choices, p: &mut Player, style: String) {
 }
 
 /// A chord's name and the bass note written after it, if any: G/F# is G and F#, and C6/9 has none
-fn split_bass(name: &str) -> (&str, &str) {
+pub fn split_bass(name: &str) -> (&str, &str) {
     match name.rsplit_once('/') {
         Some((chord, bass)) if bass.trim().starts_with(|c: char| matches!(c, 'A'..='G' | 'a'..='g')) => (chord.trim(), bass.trim()),
-        _ => (name.trim(), ""),
+        _ => (name.trim().trim_end_matches('/').trim_end(), ""),
     }
 }
 
 /// How many of the chords in a text start before the cursor, as `chordsBefore` in `src/theory.js`
 fn chords_before(text: &str, cursor: usize) -> usize {
-    let (mut n, mut at, mut inside, mut slash) = (0, 0, false, false);
-    for c in text.chars() {
-        if at >= cursor {
-            break;
-        }
-        at += 1;
-        if c.is_whitespace() || c == '|' {
+    let text: Vec<char> = text.chars().collect();
+    let gap = |c: char| c.is_whitespace() || c == '|';
+    // Whether what's written from here is only a note, as a chord's bass is
+    let note = |at: usize| {
+        let end = at + 1 + text.get(at + 1).is_some_and(|c| "#b♯♭".contains(*c)) as usize;
+        text.get(end).is_none_or(|c| gap(*c) || *c == ':')
+    };
+    let (mut n, mut inside, mut slash) = (0, false, false);
+    for (at, &c) in text.iter().enumerate().take(cursor) {
+        if gap(c) {
             inside = false;
             // A slash with a space after it still waits for its bass note
             slash &= c == ' ';
             continue;
         }
         // Anything that can't begin a chord is skipped when the text is read
-        if !inside && !slash && matches!(c, 'A'..='G' | 'a'..='g' | '%' | 'N' | 'n' | 'R' | 'r') {
+        if !inside && !(slash && note(at)) && matches!(c, 'A'..='G' | 'a'..='g' | '%' | 'N' | 'n' | 'R' | 'r') {
             n += 1;
         }
         inside = true;
@@ -336,13 +354,7 @@ impl CreatePage {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (tab, name) in TABS {
-                let on = self.tab == tab;
-                let b = egui::Button::new(RichText::new(name).color(if on { INK } else { SOFT })).fill(if on { FIELD } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, if on { SOFT } else { Color32::TRANSPARENT }));
-                if ui.add(b).clicked() {
-                    self.tab = tab;
-                }
-            }
+            tabs(ui, &mut self.tab, &TABS);
             if let Some(m) = &made {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let bar = 3840 * m.meter.0 / m.meter.1.max(1);
@@ -388,7 +400,7 @@ impl CreatePage {
         let beat = c.beats.iter().find(|b| b.id == tune.beat);
         let (bar, unit) = beat.map_or((4.0, 1.0), |b| (b.bar, b.unit));
         let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
-        let out = TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)).show(ui);
+        let out = TextEdit::multiline(&mut text).id(egui::Id::unique(TEXT)).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)).show(ui);
         let r = out.response.response;
         r.clone().on_hover_text("Bars split by |   % repeats   C:3 lasts 3 beats   NC is silence");
         if r.changed() {
@@ -397,8 +409,9 @@ impl CreatePage {
         if let Some(cursor) = out.cursor_range.filter(|_| r.has_focus()) {
             // The chord the cursor is in or after is the selected one, so a chord added goes in at the cursor
             let n = chords_before(&text, cursor.primary.index.0);
-            // Only when it moves, or several chords couldn't stay selected
-            if self.cursor.replace(n) != Some(n) {
+            // Only when it moves, or what's typed has become chords, or several couldn't stay selected
+            let now = (n, tune.chords.len());
+            if self.cursor.replace(now) != Some(now) {
                 self.first = n == 0;
                 self.picked = Picked::from(n.saturating_sub(1).min(tune.chords.len().saturating_sub(1)), 1);
             }
@@ -454,7 +467,7 @@ impl CreatePage {
         let Some(chord) = tune.chords.get_mut(self.picked.at) else { return };
         ui.horizontal(|ui| {
             ui.label("Chord");
-            ui.add_enabled(!several, TextEdit::singleline(&mut chord.n).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
+            ui.add_enabled(!several, TextEdit::singleline(&mut chord.n).id(egui::Id::unique("chord name")).desired_width(110.0).margin(egui::Margin::symmetric(8, 6)));
             ui.label("Bass");
             let bass = split_bass(&chord.n).1.to_string();
             ComboBox::from_id_salt("bass").width(64.0).height(260.0).selected_text(if bass.is_empty() { "Root" } else { &bass }).show_ui(ui, |ui| {
@@ -716,7 +729,7 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
         ui.add(egui::DragValue::new(repeat).range(1..=64).suffix(times)).on_hover_text("Each time round is played a little differently.");
         ui.add_space(8.0);
         ui.label("Name");
-        ui.add(TextEdit::singleline(&mut tune.title).desired_width(150.0).margin(egui::Margin::symmetric(8, 6)));
+        ui.add(TextEdit::singleline(&mut tune.title).id(egui::Id::unique("sketch title")).desired_width(150.0).margin(egui::Margin::symmetric(8, 6)));
     });
     let bpm = shared.bpm();
     soft(ui, match bpm {
@@ -842,6 +855,41 @@ mod tests {
     use crate::brain::Engine;
 
     #[test]
+    fn typing_goes_on_when_a_message_appears() {
+        let plugin = crate::Midigen::default();
+        let mut page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
+        {
+            let mut s = plugin.settings.sketch.lock().unwrap();
+            s.tune = Some(Engine::new().unwrap().start("lateNight").unwrap());
+            s.touch();
+        }
+        let end = Instant::now() + Duration::from_secs(15);
+        while { let v = plugin.shared.view.lock().unwrap(); v.choices.is_none() || v.made.is_none() } {
+            assert!(Instant::now() < end, "nothing was made");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ctx = egui::Context::default();
+        crate::window::style(&ctx);
+        let mut draw = |typed: &str| {
+            let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(760.0, 540.0))), events, ..Default::default() };
+            ctx.run_ui(input, |ui| { page.ui(ui); }).textures_delta.clear();
+            page.typed.clone()
+        };
+        draw("");
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(TEXT)));
+        draw("");
+        let before = draw("|").expect("the box is in use");
+        for (key, says) in [("G", ""), ("/", "Can’t read G/"), ("F", ""), ("#", "Something else")] {
+            draw(key);
+            plugin.shared.view.lock().unwrap().create_says = says.into();
+            draw("");
+        }
+        assert_eq!(draw("").unwrap().len(), before.len() + 4);
+        assert!(draw("").unwrap().contains("G/F#"));
+    }
+
+    #[test]
     fn several_chords_can_be_picked_and_moved() {
         let mut p = Picked::default();
         p.click(2, false, false);
@@ -870,11 +918,12 @@ mod tests {
         for (cursor, n) in [(0, 0), (1, 1), (4, 1), (5, 2), (10, 2), (11, 2), (12, 3), (16, 3), (21, 4), (99, 4)] {
             assert_eq!(chords_before(text, cursor), n, "at {cursor}");
         }
+        assert_eq!(chords_before("G/ Am", 5), 2, "a bass note still to come");
     }
 
     #[test]
     fn splits_off_the_bass_note() {
-        for (name, want) in [("G/F#", ("G", "F#")), ("G / F#", ("G", "F#")), ("C6/9", ("C6/9", "")), ("C6/9/E", ("C6/9", "E")), ("Am7", ("Am7", ""))] {
+        for (name, want) in [("G/F#", ("G", "F#")), ("G / F#", ("G", "F#")), ("C6/9", ("C6/9", "")), ("C6/9/E", ("C6/9", "E")), ("Am7", ("Am7", "")), ("G/", ("G", ""))] {
             assert_eq!(split_bass(name), want);
         }
     }

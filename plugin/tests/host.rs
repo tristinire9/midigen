@@ -929,7 +929,12 @@ fn window() {
             std::process::Command::new("xdotool").args(["mousemove", &x.to_string(), &y.to_string(), "sleep", "0.2", "click", "1"]).status().unwrap();
         };
         for (i, at) in std::env::var("CLICKS").unwrap_or_default().split_whitespace().enumerate() {
-            // "x,y" clicks, "x,y>x,y" drags
+            // "x,y" clicks, "x,y>x,y" drags, "=G/F#" types
+            if let Some(keys) = at.strip_prefix('=') {
+                std::process::Command::new("xdotool").args(["type", "--delay", "250", keys]).status().unwrap();
+                shoot(&format!("{dir}/w{}.png", i + 3));
+                continue;
+            }
             let point = |p: &str| { let (a, b) = p.split_once(',').unwrap(); (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap()) };
             if let Some((a, b)) = at.split_once('>') {
                 let ((x, y), (u, v)) = (point(a), point(b));

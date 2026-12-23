@@ -27,7 +27,7 @@ export function parseChord(symbol) {
   if (slash) {
     bass = pcOf(slash[1][0].toUpperCase() + slash[1].slice(1));
     rest = rest.slice(0, slash.index);
-  }
+  } else rest = rest.replace(/\/$/, ''); // half typed: G/ is G until its bass note comes
   const take = (re) => {
     const m = re.exec(rest);
     if (m) rest = rest.slice(m[0].length);
@@ -86,7 +86,7 @@ export function parseChord(symbol) {
 
 /** A chord symbol over another bass note: G over F# is G/F#. An empty note takes the bass off again. */
 export function overBass(symbol, note) {
-  const plain = String(symbol).trim().replace(/\s*\/\s*[A-Ga-g][#b♯♭]?$/, '');
+  const plain = String(symbol).trim().replace(/\s*\/\s*([A-Ga-g][#b♯♭]?)?$/, '');
   return note ? `${plain}/${note}` : plain;
 }
 
@@ -152,7 +152,7 @@ export function parseProgression(text, barLen, unit = 1) {
   const chords = [];
   const bad = [];
   const tokens = (bar) => bar.trim().split(/\s+/).filter(Boolean);
-  text = text.replace(/([^\s|/])[ \t]*\/[ \t]*(?=[A-Ga-g])/g, '$1/');
+  text = text.replace(/([^\s|/])[ \t]*\/[ \t]*(?=[A-Ga-g][#b♯♭]?(?:[\s|:]|$)|$)/g, '$1/');
   let bars = text.split(/[|\n]+/).map(tokens).filter((b) => b.length);
   if (!/[|\n]/.test(text.trim())) bars = tokens(text).map((t) => [t]);
   for (const bar of bars) {
@@ -161,8 +161,10 @@ export function parseProgression(text, barLen, unit = 1) {
       const [, sym, beats] = /^(.*?)(?::(\d+(?:\.\d+)?))?$/.exec(token);
       const n = sym === '%' ? chords.at(-1)?.n : sym;
       if (!n || !parseChord(n)) { bad.push(token); continue; }
+      // A slash still waiting for its bass note isn't kept
+      const name = n.replace(/\/$/, '');
       const len = beats ? +beats * unit : share[i];
-      chords.push({ n, len: Math.min(64, Math.max(0.25, len)), nudge: 0 });
+      chords.push({ n: name, len: Math.min(64, Math.max(0.25, len)), nudge: 0 });
     }
   }
   return { chords, bad };
