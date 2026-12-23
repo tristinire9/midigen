@@ -36,7 +36,8 @@ Every line is chosen as a whole. Each note has a cost, each step from one note t
 - Notes land where the player's do, not on the grid, with a few milliseconds of their own. If the track swings, so do they.
 - Loudness follows the track bar by bar, a little underneath it.
 - Bowed, blown and pad sounds get the measured swells in [feel.md](feel.md). Pianos get a pedal that changes with the chords.
-- If the track wasn't played to the song's tempo, chords can only change where something was struck, and only lines that follow the chords are offered.
+- If the track wasn't played to the song's tempo, chords can only change where something was struck. Every line still works, but its notes go where the player struck something, about as often as the line asks for. The styles' own rhythms need a beat, so there a groove follows the left hand and rhythmic chords land with the player.
+- A chord can have a style of its own. The parts then play it with that style's usual line, rhythm and swing, and carry on as before at the next one.
 
 ## Mood and style
 

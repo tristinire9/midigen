@@ -2897,6 +2897,24 @@ function useChords(heard, text) {
   return { ...heard, chords: out, key: homeKey({ chords: out, keys: heard.keys }) };
 }
 
+/**
+ * Puts chords the user has laid out in place of the ones it heard: [{ n, from, to, style }], in ticks.
+ * One that can't be read is silent, with ok false. Music past the last of them keeps the chords it was heard with.
+ */
+function placeChords(heard, list) {
+  const { length } = heard;
+  const out = [];
+  for (const { n, from, to, style } of list) {
+    if (from >= length) break;
+    const c = parseChord(n);
+    const at = { t: from, end: Math.min(length, to), n, ...(style ? { style } : {}) };
+    out.push(!c || c.rest ? { ...at, rest: true, ok: !!c } : { ...at, root: c.root, bass: c.bass, iv: c.iv });
+  }
+  const end = out.at(-1)?.end ?? 0;
+  for (const c of heard.chords) if (c.end > end) out.push({ ...c, t: Math.max(c.t, end) });
+  return { ...heard, chords: out, key: homeKey({ chords: out, keys: heard.keys }) };
+}
+
 /** What it noticed, in words */
 function describeListening(h) {
   const out = [];
@@ -2907,12 +2925,12 @@ function describeListening(h) {
   const join = h.joined > 0.8 ? 'smoothly' : h.joined < 0.5 ? 'with short notes' : 'with some space between notes';
   const pedal = h.pedalled < 0.1 ? 'without pedal' : h.clears > 0.6 ? 'with the pedal changing with the chords' : h.lifts < 2 ? 'with the pedal left down' : 'with the pedal';
   out.push(`Played ${touch}, ${join} and ${pedal}.`);
-  if (h.free) out.push('It wasn’t played to the song’s tempo, so new parts land where its notes do, and rhythmic ones keep to the chords.');
+  if (h.free) out.push('It wasn’t played to the song’s tempo, so new parts land where its notes do.');
   else if (h.grid.swing > 0.57) out.push('It swings, so new parts will too.');
   return out;
 }
 
-return { bestPath, listen, chordText, useChords, describeListening };
+return { bestPath, listen, chordText, useChords, placeChords, describeListening };
 })();
 const accompanyModule = (() => {
 // Writes a new part to go with one that's already there. listen.js hears it; this chooses the
@@ -3025,9 +3043,7 @@ function accompany(heard, want, opts) {
   const I = INSTRUMENTS[want.inst];
   const mood = FEELINGS[want.mood] ?? PLAIN;
   const manner = MANNERS[want.style] ?? MANNERS.match;
-  let line = lineFor(want);
-  // Without a beat to go by, only what follows the chords can be placed
-  if (heard.free && !['roots', 'held', 'counter', 'lock'].includes(line)) line = I.bass ? 'roots' : 'held';
+  const line = lineFor(want);
   const chords = heard.chords.filter((c) => !c.rest && c.end > c.t);
   if (!chords.length) throw new Error('There are no chords to follow yet.');
   const others = [...(opts.others ?? [])].sort((a, b) => a.t - b.t);
@@ -3035,14 +3051,28 @@ function accompany(heard, want, opts) {
     heard, want, I, mood, manner, line, chords, others, density: want.density ?? 1, shift: (want.octave ?? 0) * 12,
     hasBass: opts.bass || heard.low.length > chords.length * 0.6, rand: rng((want.seed ?? 1) * 7919 + want.inst.length * 131), msPerTick: opts.msPerTick, tally: {},
   };
-  const raw = I.bass ? bassPart(ctx) : line === 'counter' ? counter(ctx) : chordal(ctx);
-  return perform(raw, ctx, opts);
+  ctx.runs = runsOf(ctx);
+  return perform(ctx.runs.flatMap((run) => (I.bass ? bassPart(run) : run.line === 'counter' ? counter(run) : chordal(run))), ctx, opts);
+}
+
+// Neighbouring chords played the same way. One with a style of its own gets that style's usual line.
+function runsOf(ctx) {
+  const runs = [];
+  for (const c of ctx.chords) {
+    const style = MANNERS[c.style] ? c.style : '';
+    if (runs.at(-1)?.style === style) { runs.at(-1).chords.push(c); continue; }
+    const want = style ? { ...ctx.want, style, line: 'auto' } : ctx.want;
+    if (runs.length) runs.at(-1).after = c;
+    runs.push({ ...ctx, style, want, manner: style ? MANNERS[style] : ctx.manner, line: lineFor(want), chords: [c], after: null });
+  }
+  return runs;
 }
 
 // ---- When
 
-/** The beat's pattern in this meter, as sixteenths, or null where the style has none that fits */
+/** The beat's pattern in this meter, as sixteenths, or null where the style has none that fits, or there's no beat */
 function patternFor({ heard, manner }, which) {
+  if (heard.free) return null;
   const six = (heard.bar / heard.ppq) * 4;
   const fits = (id) => { const p = id && BEATS[id][which]; return p && BEATS[id].meter[0] * (16 / BEATS[id].meter[1]) === six && (heard.pulse === heard.ppq * 1.5) === (BEATS[id].meter[1] === 8) ? p : null; };
   return fits(manner.beat) ?? fits('waltz') ?? fits('sixeight') ?? (six === 16 ? BEATS.ballad[which] : null);
@@ -3063,8 +3093,15 @@ function patternHits(c, pattern, { heard }) {
 }
 
 function gridHits(c, step, ctx) {
+  const { free, groups } = ctx.heard;
   const out = [];
-  if (!ctx.heard.free) for (let k = Math.ceil(c.t / step - EPS); k * step < c.end - EPS; k++) out.push({ t: k * step, d: step, acc: 1 });
+  if (free) {
+    // No beat to go by, so it lands where the player does, about as often as the step asks
+    const at = [c.t];
+    for (const g of groups) if (g.on - at.at(-1) >= step * 0.75 && c.end - g.on >= step * 0.4) at.push(g.on);
+    return at.map((t, i) => ({ t, d: (at[i + 1] ?? c.end) - t, acc: i ? 1 : 1.04 }));
+  }
+  for (let k = Math.ceil(c.t / step - EPS); k * step < c.end - EPS; k++) out.push({ t: k * step, d: step, acc: 1 });
   return arrive(c, out, ctx.heard.ppq / 2);
 }
 
@@ -3077,7 +3114,7 @@ function arrive(c, hits, near) {
 // ---- Bass
 
 function bassPart(ctx) {
-  const { heard, chords, line, density, I, shift, mood, manner, rand, others } = ctx;
+  const { heard, chords, line, density, I, shift, mood, manner, rand, others, after } = ctx;
   const { ppq, bar, pulse } = heard;
   const lo = I.lo + shift;
   const hi = I.hi + shift - 2;
@@ -3085,12 +3122,13 @@ function bassPart(ctx) {
   const pattern = line === 'groove' ? patternFor(ctx, 'bass') : null;
   const hits = [];
   chords.forEach((c, i) => {
-    const next = chords[i + 1]?.t === c.end ? chords[i + 1] : null;
+    const follows = chords[i + 1] ?? after;
+    const next = follows?.t === c.end ? follows : null;
     let mine;
     if (line === 'roots') mine = gridHits(c, [bar * 2, bar, bar / 2][density], ctx);
     else if (line === 'walking') mine = gridHits(c, density ? pulse : pulse * 2, ctx);
     else if (line === 'octaves') mine = gridHits(c, [pulse, ppq / 2, ppq / 4][density], ctx);
-    else if (line === 'rootFifth') mine = gridHits(c, density === 2 ? pulse : bar % (pulse * 2) ? bar : bar / 2, ctx).flatMap((h) => (density === 1 && pulse === ppq && h.d >= ppq * 2 && c.end - h.t >= ppq * 2 ? [{ ...h, d: h.d - ppq / 2 }, { t: h.t + h.d - ppq / 2, d: ppq / 2, acc: 0.88, pickup: true }] : [h])).filter((h) => h.t < c.end);
+    else if (line === 'rootFifth') mine = gridHits(c, density === 2 ? pulse : bar % (pulse * 2) ? bar : bar / 2, ctx).flatMap((h) => (density === 1 && !heard.free && pulse === ppq && h.d >= ppq * 2 && c.end - h.t >= ppq * 2 ? [{ ...h, d: h.d - ppq / 2 }, { t: h.t + h.d - ppq / 2, d: ppq / 2, acc: 0.88, pickup: true }] : [h])).filter((h) => h.t < c.end);
     else if (line === 'melodic') mine = gridHits(c, [bar / 2, pulse, pulse][density], ctx).filter((h, k, all) => density === 2 || !density || k % 2 === 0 || k === all.length - 1);
     else if (pattern) mine = patternHits(c, density ? pattern : pattern.replace(/x/g, '-'), ctx);
     else mine = follow(c, ctx);
@@ -3101,7 +3139,7 @@ function bassPart(ctx) {
       const role = k === 0 ? 'arrive' : leads && k === mine.length - 1 ? 'lead'
         : line === 'roots' ? 'root' : line === 'octaves' ? (k % 2 ? 'octave' : 'root') : line === 'rootFifth' ? (h.pickup || k % 2 === 0 ? 'root' : 'fifth')
           : line === 'walking' || line === 'melodic' ? 'walk' : h.p !== undefined ? 'like' : k === mine.length - 1 && k > 1 && rand() < 0.35 ? 'fifth' : 'root';
-      hits.push({ ...h, c, next, role, strong: h.t % (pulse * 2) < EPS });
+      hits.push({ ...h, c, next, role, strong: heard.free ? k === 0 : h.t % (pulse * 2) < EPS });
     });
   });
   if (!hits.length) return [];
@@ -3174,7 +3212,7 @@ function follow(c, ctx) {
   // Down in the left hand's own register, not the thumb filling in above it
   const base = here.length ? Math.min(...here.map((h) => h.p)) : 0;
   let hits = here.filter((h) => h.p <= base + (density === 2 ? 12 : 7) && (heard.free || Math.abs(h.on / step - Math.round(h.on / step)) < 0.02)).map((h) => ({ t: h.on, d: pulse, acc: 1, p: h.p }));
-  if (!hits.length) hits = heard.free ? [] : gridHits(c, density === 2 ? pulse : bar / 2, ctx);
+  if (!hits.length) hits = gridHits(c, density === 2 ? pulse : bar / 2, ctx);
   // Notes that come too fast to support anything are left to the track
   const gap = [pulse * 1.5, pulse * 0.9, pulse * 0.45][density];
   const out = [];
@@ -3235,8 +3273,8 @@ function chordal(ctx) {
       gridHits(s, step, ctx).forEach((h) => {
         const k = Math.round((h.t % bar) / step);
         // Threes across the bar drive it on; otherwise the beats lead
-        const push = eighths && ['epic', 'energetic', 'tense'].includes(want.mood) ? [0, 3, 6].includes(k) : h.t % pulse === 0;
-        strike({ ...h, acc: push ? 1.1 : 0.84 }, notes.slice(-3), Math.min(0.5, (260 / beatMs) * (ppq / step)));
+        const push = eighths && !heard.free && ['epic', 'energetic', 'tense'].includes(want.mood) ? [0, 3, 6].includes(k) : h.t % pulse === 0;
+        strike({ ...h, d: Math.min(h.d, step), acc: push ? 1.1 : 0.84 }, notes.slice(-3), Math.min(0.5, (260 / beatMs) * (ppq / step)));
       });
     } else {
       let step = [pulse, ppq / 2, ppq / 4][density];
@@ -3432,13 +3470,14 @@ function counter(ctx) {
 // ---- Playing it
 
 function perform(raw, ctx, opts) {
-  const { heard, I, want, mood, line, rand, manner, tally } = ctx;
+  const { heard, I, want, mood, line, rand, runs, tally } = ctx;
   const { ppq, length, groups, grid, free, bar, pulse } = heard;
+  const runAt = (t) => { let k = runs.length - 1; while (k && runs[k].chords[0].t > t + EPS) k--; return runs[k]; };
   const ms = opts.msPerTick;
   // The off-beat goes where the track puts it. With none to hear, where the style does.
   const offs = groups.filter((g) => Math.abs((g.on / ppq) % 1 - 0.5) < 0.2).length;
-  const swing = pulse === ppq * 1.5 || free ? 0.5 : grid.swing ?? (['3', '6'].includes(grid.id) && manner.swing ? 2 / 3 : offs < 4 ? manner.swing ?? 0.5 : 0.5);
-  const bend = (t) => { if (swing === 0.5) return t; const n = Math.floor(t / ppq + EPS); const x = Math.max(0, t / ppq - n); return (n + (x < 0.5 ? x * 2 * swing : swing + (x - 0.5) * 2 * (1 - swing))) * ppq; };
+  const swingOf = ({ manner }) => (pulse === ppq * 1.5 || free ? 0.5 : grid.swing ?? (['3', '6'].includes(grid.id) && manner.swing ? 2 / 3 : offs < 4 ? manner.swing ?? 0.5 : 0.5));
+  const bend = (t) => { const swing = swingOf(runAt(t)); if (swing === 0.5) return t; const n = Math.floor(t / ppq + EPS); const x = Math.max(0, t / ppq - n); return (n + (x < 0.5 ? x * 2 * swing : swing + (x - 0.5) * 2 * (1 - swing))) * ppq; };
 
   // How far from the line the player is, there and then
   let j = 0;
@@ -3482,7 +3521,8 @@ function perform(raw, ctx, opts) {
     return { t, d: Math.max(20, Math.round(ends - t)), p: n.p, v: clamp(Math.round(v), 1, 127) };
   });
   notes = tidy(notes.filter((n) => n.t < length), length);
-  if (I.bass || line === 'counter') for (let i = 0; i + 1 < notes.length; i++) notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
+  // One note at a time, where the line is a single voice
+  for (let i = 0; i + 1 < notes.length; i++) if (I.bass || runAt(notes[i].t).line === 'counter') notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
 
   let curve = [];
   if (opts.fades !== 0) {
@@ -3491,7 +3531,8 @@ function perform(raw, ctx, opts) {
     curve = made.curve;
   }
   const cc = curve.map((e) => ({ t: e.t, cc: opts.fadeCc ?? 11, v: e.v }));
-  if (I.pedal && line !== 'short') cc.push(...foot(ctx, moved, opts));
+  const footed = runs.filter((r) => r.line !== 'short').flatMap((r) => r.chords);
+  if (I.pedal && footed.length) cc.push(...foot({ ...ctx, chords: footed }, moved, opts));
   cc.sort((a, b) => a.t - b.t);
   return { line, notes, cc, curve, says: describe(notes, ctx, tally) };
 }
@@ -3510,7 +3551,7 @@ function foot({ heard, chords, rand }, moved, { msPerTick: ms, pedalOut = 64 }) 
   return footwork(moves.filter((m) => m.t <= heard.length), { song: { pedal: { cc: pedalOut, on: 127, off: 0, smooth: true } }, ms: (n) => n / ms(0), length: heard.length + 1 });
 }
 
-function describe(notes, { heard, line, want, manner }, tally) {
+function describe(notes, { heard, line, chords, runs, manner }, tally) {
   if (!notes.length) return ['Nothing to play here.'];
   const flats = usesFlats(heard.key);
   const name = (p) => `${noteName(p, flats)}${Math.floor(p / 12) - 1}`;
@@ -3518,7 +3559,8 @@ function describe(notes, { heard, line, want, manner }, tally) {
   const out = [`${LINES[line]}, ${notes.length} note${notes.length === 1 ? '' : 's'}, ${name(Math.min(...ps))} to ${name(Math.max(...ps))}.`];
   if (tally.tied) out.push(`${tally.tied} note${tally.tied === 1 ? '' : 's'} held on into the next chord.`);
   if (tally.added) out.push('Sevenths and ninths added where the track leaves room.');
-  if (heard.free && want.line !== 'auto' && want.line !== line) out.push('The track has no steady beat, so it keeps to the chords.');
+  const own = runs.filter((r) => r.style).reduce((n, r) => n + r.chords.length, 0);
+  if (own) out.push(own === chords.length ? 'Every chord has a style of its own.' : `${own} chord${own === 1 ? ' has a style of its' : 's have styles of their'} own.`);
   if (manner.beat && BEATS[manner.beat].meter[1] === 4 && heard.meter.join() !== '4,4' && ['groove', 'rhythm'].includes(line)) out.push(`The style’s rhythm is in 4/4, so this uses one that suits ${heard.meter.join('/')}.`);
   return out;
 }
@@ -3822,7 +3864,8 @@ const { songFile } = midiModule;
 const { readMidi, guessInstrument } = readModule;
 const { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } = createModule;
 const { fitSketch } = fitModule;
-const { listen, chordText, useChords, describeListening } = listenModule;
+const { diatonic, bassNames, keyName, overBass, parseChord } = theoryModule;
+const { listen, chordText, useChords, placeChords, describeListening } = listenModule;
 const { accompany, lineFor, linesFor, LINES, MANNERS, FEELINGS, ACCOMPANISTS } = accompanyModule;
 const { mixPointers, mixRoles } = mixModule;
 const { masterSteps, masterGoals } = masterModule;
@@ -3905,16 +3948,33 @@ const accompanists = () => JSON.stringify({
   instruments: ACCOMPANISTS.map((id) => ({ id, name: INSTRUMENTS[id].name, bass: !!INSTRUMENTS[id].bass, lines: linesFor(id).map((l) => ({ id: l, name: LINES[l] })) })),
 });
 
-// Chords that were typed stand in for the ones it heard. If they can't be read, says so and keeps to its own.
-function hear({ parts, bar, meter, length, pedalIn, chords }) {
-  const heard = listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn });
+// Listening is most of the work, and every change of a chord or a part asks about the same track again
+let last = { to: '', heard: null };
+// Chords the user laid out or typed stand in for the ones it heard. If typed ones can't be read, says so and keeps to its own.
+function hear({ parts, bar, meter, length, pedalIn, chords, own }) {
+  const to = JSON.stringify([parts, bar, meter, length, pedalIn]);
+  if (last.to !== to) last = { to, heard: listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn }) };
+  const { heard } = last;
+  if (own?.length) return { heard: placeChords(heard, own), wrong: '' };
   if (!chords?.trim()) return { heard, wrong: '' };
   try { return { heard: useChords(heard, chords), wrong: '' }; } catch (e) { return { heard, wrong: e.message }; }
 }
 
+// The key's own chords, then the ones used most here
+function paletteFor({ key, chords }) {
+  const often = new Map();
+  for (const c of chords) if (!c.rest) { const n = overBass(c.n); often.set(n, (often.get(n) ?? 0) + 1); }
+  return [...new Set([...diatonic(key), ...[...often].sort((a, b) => b[1] - a[1]).map(([n]) => n)])].slice(0, 16);
+}
+
+/** What the Accompany page shows of the track. A chord's edges can go to its strikes, or to steps of the beat if it has one. */
 function listenTo(json) {
   const { heard, wrong } = hear(JSON.parse(json));
-  return JSON.stringify({ text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1 });
+  return JSON.stringify({
+    text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1, key: keyName(heard.key), length: heard.length,
+    chords: heard.chords.map((c) => ({ n: c.n, from: Math.round(c.t), to: Math.round(c.end), style: c.style ?? '', ok: !!parseChord(c.n) })),
+    palette: paletteFor(heard), basses: bassNames(heard.key), strikes: heard.free ? heard.groups.map((g) => g.on) : [],
+  });
 }
 
 /** want: the part, as accompany() has it. others: notes of the other new parts, and whether one is a bass. */

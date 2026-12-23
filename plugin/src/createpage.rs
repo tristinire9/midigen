@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const COLOURS: [Color32; 6] = [
+pub const COLOURS: [Color32; 6] = [
     Color32::from_rgb(0xff, 0x61, 0x76), Color32::from_rgb(0x7a, 0xa9, 0xff), Color32::from_rgb(0xf0, 0xae, 0x48),
     Color32::from_rgb(0xb7, 0x97, 0xf5), Color32::from_rgb(0x4c, 0xc7, 0xcc), Color32::from_rgb(0xc9, 0xbf, 0xc3),
 ];
@@ -41,11 +41,11 @@ const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), 
 
 /// The selected chords. There's always at least one.
 #[derive(Clone, Debug, PartialEq)]
-struct Picked {
+pub struct Picked {
     /// The one clicked last
-    at: usize,
+    pub at: usize,
     /// All of them, that one included
-    all: BTreeSet<usize>,
+    pub all: BTreeSet<usize>,
 }
 
 impl Default for Picked {
@@ -55,7 +55,7 @@ impl Default for Picked {
 }
 
 impl Picked {
-    fn from(at: usize, count: usize) -> Self {
+    pub fn from(at: usize, count: usize) -> Self {
         Self { at, all: (at..at + count.max(1)).collect() }
     }
     fn first(&self) -> usize {
@@ -65,14 +65,14 @@ impl Picked {
         self.all.last().copied().unwrap_or(self.at)
     }
     /// Drops any that have gone
-    fn fit(&mut self, count: usize) {
+    pub fn fit(&mut self, count: usize) {
         self.all.retain(|i| *i < count);
         if !self.all.contains(&self.at) {
             *self = Self::from(self.all.first().copied().unwrap_or(self.at.min(count.saturating_sub(1))), 1);
         }
     }
     /// Shift takes everything from the last one clicked, and Ctrl or Cmd adds or drops one
-    fn click(&mut self, i: usize, shift: bool, command: bool) {
+    pub fn click(&mut self, i: usize, shift: bool, command: bool) {
         if shift {
             self.all = (self.at.min(i)..=self.at.max(i)).collect();
         } else if !command {
@@ -131,6 +131,17 @@ fn names<T>(list: &[T], of: impl Fn(&T) -> (&String, &String)) -> Vec<Named> {
     list.iter().map(|x| { let (id, name) = of(x); Named { id: id.clone(), name: name.clone() } }).collect()
 }
 
+/// A row of tabs
+pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, now: &mut T, list: &[(T, &str)]) {
+    for (tab, name) in list {
+        let on = *now == *tab;
+        let b = egui::Button::new(RichText::new(*name).color(if on { INK } else { SOFT })).fill(if on { FIELD } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, if on { SOFT } else { Color32::TRANSPARENT }));
+        if ui.add(b).clicked() {
+            *now = *tab;
+        }
+    }
+}
+
 /// `pick`, for choices kept as text
 fn pick_text(ui: &mut egui::Ui, id: &str, width: f32, now: &mut String, list: &[(&'static str, &str)]) {
     let mut n = list.iter().position(|x| x.0 == now.as_str()).unwrap_or(0);
@@ -173,7 +184,7 @@ fn restyle(c: &Choices, p: &mut Player, style: String) {
 }
 
 /// A chord's name and the bass note written after it, if any: G/F# is G and F#, and C6/9 has none
-fn split_bass(name: &str) -> (&str, &str) {
+pub fn split_bass(name: &str) -> (&str, &str) {
     match name.rsplit_once('/') {
         Some((chord, bass)) if bass.trim().starts_with(|c: char| matches!(c, 'A'..='G' | 'a'..='g')) => (chord.trim(), bass.trim()),
         _ => (name.trim().trim_end_matches('/').trim_end(), ""),
@@ -343,13 +354,7 @@ impl CreatePage {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (tab, name) in TABS {
-                let on = self.tab == tab;
-                let b = egui::Button::new(RichText::new(name).color(if on { INK } else { SOFT })).fill(if on { FIELD } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, if on { SOFT } else { Color32::TRANSPARENT }));
-                if ui.add(b).clicked() {
-                    self.tab = tab;
-                }
-            }
+            tabs(ui, &mut self.tab, &TABS);
             if let Some(m) = &made {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let bar = 3840 * m.meter.0 / m.meter.1.max(1);

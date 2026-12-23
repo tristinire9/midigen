@@ -4,6 +4,7 @@
 use crate::advice::Named;
 use crate::brain::{Engine, Repaired, Shared, finished};
 use crate::edit::Edit;
+use crate::laid::Laid;
 use crate::song::{Part, Song, fresh};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -81,6 +82,29 @@ pub struct Reading {
     pub wrong: String,
     /// The bar the chords start at, from 1
     pub first: i32,
+    pub key: String,
+    /// In ticks
+    pub length: i32,
+    pub chords: Vec<Laid>,
+    /// Chords worth offering: the key's own, and ones used often
+    pub palette: Vec<String>,
+    /// The notes a chord can have in the bass, spelled for the key
+    pub basses: Vec<String>,
+    /// When anything was struck, if it wasn't played to the beat
+    pub strikes: Vec<i32>,
+    /// What the user had said about the chords when this was read
+    #[serde(skip)]
+    pub told: (u8, String, Vec<Laid>),
+    /// Which music it is, as the recipes of parts written to it have it
+    #[serde(skip)]
+    pub heard: u32,
+}
+
+impl Reading {
+    /// Whether it's about the chords as they are now, and not still being worked out
+    pub fn current(&self, song: &Song) -> bool {
+        self.told.0 == song.template && self.told.1 == song.chords && self.told.2 == song.own
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,7 +131,7 @@ fn track(song: &Song, parts: &[Repaired], pedal: u8) -> Result<serde_json::Value
     let end = chosen.iter().flat_map(|(_, r)| r.notes.iter().map(|n| n[0] + n[1])).max().unwrap_or(0);
     let bar = bar(song);
     let list: Vec<_> = chosen.iter().map(|(_, r)| json!({ "inst": r.inst, "notes": r.notes, "cc": r.cc })).collect();
-    Ok(json!({ "parts": list, "bar": bar, "meter": song.meter, "length": (end + bar - 1) / bar * bar, "pedalIn": pedal, "chords": song.chords }))
+    Ok(json!({ "parts": list, "bar": bar, "meter": song.meter, "length": (end + bar - 1) / bar * bar, "pedalIn": pedal, "chords": song.chords, "own": song.own }))
 }
 
 /// The parts as they play: repaired, or as they were heard
@@ -167,14 +191,21 @@ pub fn follow(engine: &Engine, song: &Mutex<Song>, now: &Song, repaired: &[Repai
             return;
         }
     };
+    let told = || (now.template, now.chords.clone(), now.own.clone());
     if show && *read != heard {
         *read = heard;
         let r = engine.listen_to(now, &list, pedal);
         let mut v = shared.view.lock().unwrap();
         (v.reading, v.band_says) = match r {
-            Ok(r) => (Some(Arc::new(r)), String::new()),
+            Ok(r) => (Some(Arc::new(Reading { told: told(), heard, ..r })), String::new()),
             Err(e) => (None, e),
         };
+    } else if show {
+        // The same music by another name, such as the only track picked in place of everything
+        let mut v = shared.view.lock().unwrap();
+        if let Some(r) = v.reading.clone().filter(|r| !r.current(now)) {
+            v.reading = Some(Arc::new(Reading { told: told(), ..(*r).clone() }));
+        }
     }
     let mut now = now.clone();
     let due = |p: &Part| p.recipe.as_ref().is_some_and(|r| r.heard == 0 || (r.heard != heard && !by_hand(p)));

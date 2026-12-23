@@ -1,6 +1,7 @@
 //! What Midigen has heard, and what the user has said about it. Saved inside the DAW's song.
 use crate::accompany::Recipe;
 use crate::edit::Edit;
+use crate::laid::Laid;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -86,20 +87,26 @@ pub struct Song {
     /// The channel new parts are written to go with, or 0 for everything
     #[serde(default)]
     pub template: u8,
-    /// Its chords, where the user has put them right
+    /// Its chords, where the user has typed them all
     #[serde(default)]
     pub chords: String,
+    /// Its chords, where the user has changed some of them. These come before typed ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<Laid>,
     /// Differs after every change, and after a saved song is opened
     #[serde(skip, default = "fresh")]
     pub rev: u64,
     /// Differs after every change by hand, which needs nothing repaired again
     #[serde(skip, default = "fresh")]
     pub hand: u64,
+    /// Differs for other music: after a file is opened, or everything is forgotten
+    #[serde(skip, default = "fresh")]
+    pub born: u64,
 }
 
 impl Default for Song {
     fn default() -> Self {
-        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, template: 0, chords: String::new(), rev: fresh(), hand: fresh() }
+        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, template: 0, chords: String::new(), own: vec![], rev: fresh(), hand: fresh(), born: fresh() }
     }
 }
 
@@ -131,6 +138,8 @@ impl Song {
         self.heard.clear();
         self.template = 0;
         self.chords.clear();
+        self.own.clear();
+        self.born = fresh();
         self.touch();
     }
 

@@ -90,9 +90,19 @@ Parts keep off channels your other parts are using. If you put one there yoursel
 
 1. Set the track's output to **Midigen**, on a channel of its own, and play it through once. Or open a MIDI file of it.
 2. Open **Accompany**. Under **Go with**, pick the track, or **Everything** to go with all you've sent.
-3. Check the chords it heard, and put right any that are wrong.
-4. Add a part, then choose its instrument, mood, style and what it plays.
+3. Add a part, then choose its instrument, mood, style and what it plays. The picture shows the track in grey and each new part in its colour.
+4. Click a chord in the picture to put it right. Shift-click or Ctrl-click (Cmd on Mac) selects several.
 5. For each new part, add an instrument track with the sound you want, set its input to **Midigen** on the channel shown, and turn on its monitor button.
+
+Under **Chords** you can:
+
+- type another name, pick one under **Change to**, or pick a bass note
+- give the selected chords a **Style** of their own, which every part plays them in
+- **Delete** a chord (or press Delete). The chord before it carries on instead, so the rest stays in time with your track
+- drag the edge between two chords, or **Split**, **Join** and **Silence** them
+- **Type them all**, for a whole chord chart at once
+
+**Undo** takes back changes to chords and parts. **−** and **+** zoom the picture, and it scrolls along as the song plays.
 
 If you play the track in again or change a chord, the new parts follow. **More** has how busy it is, octave, **New take** and **Edit by hand**. A part you've changed by hand is left alone until you change its settings.
 
@@ -197,4 +207,4 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/bandpage.js`, `src/fixpage.js` | The pages: Create, Accompany and Fix a MIDI |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `accompanypage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, `accompany.rs` keeps written parts in step with their track, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `accompanypage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, `accompany.rs` keeps written parts in step with their track, and `laid.rs` changes the chords it goes by, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
