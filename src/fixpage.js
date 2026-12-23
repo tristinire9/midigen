@@ -6,6 +6,7 @@ import { toMidi, rewriteMidi } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
 import { fixBand, pedalMoves } from './fix.js';
 import { describe } from './report.js';
+import { hearTempo, tellTempo } from './tempo.js';
 import { FADE_INPUTS, hasFades } from './shape.js';
 import { $, esc, named, options, within, on, fileName, save } from './ui.js';
 
@@ -15,6 +16,7 @@ export function fixPage({ player, frame }) {
   let part = 0; // the one on show; they're all fixed together
   let set = []; // what the user has said about each part
   let result = [];
+  let speed = null; // what tempo it sounds like, if it wasn't played to the file's
   let views = null; // what the player and the picture use, at 480 ticks to a beat
   let after = true;
   let px = 40;
@@ -35,6 +37,7 @@ export function fixPage({ player, frame }) {
     $('fPartBox').hidden = file.parts.length < 2;
     $('fMsg').textContent = '';
     part = 0;
+    speed = null;
     set = file.parts.map((p) => ({ inst: guessInstrument(p), pedal: true, fades: 1, early: 0 }));
     want.cc = 64;
     run();
@@ -45,6 +48,7 @@ export function fixPage({ player, frame }) {
     result = fixBand(file.parts.map((p, i) => ({ notes: p.notes, cc: p.cc, fadeCc: want.fadeCc, ...set[i] })), {
       amount: want.amount, pedal: true, grid: want.grid, pedalIn: want.cc, pedalOut: { cc: want.ccOut }, ppq: file.ppq, length: file.length, msPerTick, bar,
     });
+    if (result[0].report.free) speed ??= tellTempo(hearTempo(file.parts.map((p, i) => ({ notes: p.notes, drums: !!INSTRUMENTS[set[i].inst].drums })), file), { ...file, where: 'The file' });
     const k = 480 / file.ppq;
     const scale = (list) => list.map((n) => ({ ...n, t: Math.round(n.t * k), d: Math.max(1, Math.round(n.d * k)) }));
     const view = (made) => ({
@@ -86,6 +90,7 @@ export function fixPage({ player, frame }) {
 
   function tell() {
     const out = describe(result[part].report, { count: file.parts[part].notes.length, amount: want.amount });
+    if (result[part].report.free) out.splice(1, 0, `${speed.line}${speed.change ? ' Set that in your music software, line the part up with a bar, and save it as MIDI again.' : ''}`);
     if (file.parts.length > 1) out.unshift(`All ${file.parts.length} parts are fixed together, so they stay tight with each other.`);
     if (!file.hasTempo) out.push('The file has no tempo, so 120 BPM is assumed.');
     else if (file.tempos.some((t) => t.us !== file.tempos[0].us)) out.push('The tempo changes in this file are kept, but playback here stays at the first one.');

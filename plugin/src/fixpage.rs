@@ -1,6 +1,6 @@
 //! The Fix MIDI page: the parts it has heard, what each one is, and how much to fix.
 use crate::Settings;
-use crate::brain::{Instrument, Job, Shared};
+use crate::brain::{Advice, Instrument, Job, Shared};
 use crate::song::Part;
 use crate::window::{BACK, FIELD, RED, SOFT, bold, menu_button, pick};
 use crossbeam::channel::Sender;
@@ -39,6 +39,22 @@ pub fn fixed_or_original(ui: &mut egui::Ui, host: &GuiContext, settings: &Settin
     ui.spacing_mut().item_spacing.x = gap;
 }
 
+/// What tempo it sounds like, and the steps to make the song match
+fn advise(ui: &mut egui::Ui, tempo: &Advice) {
+    ui.add_space(4.0);
+    egui::Frame::new().fill(FIELD).corner_radius(6.0).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add(egui::Label::new(bold(&tempo.line, 15.0)).wrap());
+        for (i, step) in tempo.steps.iter().enumerate() {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new(format!("{}.", i + 1)).size(14.0));
+                ui.add(egui::Label::new(RichText::new(step).size(14.0)).wrap());
+            });
+        }
+    });
+    ui.add_space(4.0);
+}
+
 impl FixPage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
         Self { settings, shared, jobs, host: None, open: None, tuning: false, clearing: false }
@@ -62,9 +78,9 @@ impl FixPage {
     /// Draws the page. Returns true to go back to the menu.
     pub fn ui(&mut self, ui: &mut egui::Ui, menu: bool) -> bool {
         let mut back = false;
-        let (instruments, says, message, listening) = {
+        let (instruments, says, tempo, message, listening) = {
             let v = self.shared.view.lock().unwrap();
-            (v.instruments.clone(), v.says.clone(), v.message.clone(), v.listening)
+            (v.instruments.clone(), v.says.clone(), v.tempo.clone(), v.message.clone(), v.listening)
         };
         // Work on a copy, so the lock isn't held while drawing
         let mut song = self.settings.song.lock().unwrap().clone();
@@ -89,7 +105,7 @@ impl FixPage {
                     ui.add_space(12.0);
                     ui.label("Timing fix");
                     let mut amount = self.settings.amount.value();
-                    ui.spacing_mut().slider_width = 130.0;
+                    ui.spacing_mut().slider_width = 90.0;
                     let r = ui.add(egui::Slider::new(&mut amount, 0..=100).step_by(5.0).suffix("%"));
                     if r.drag_started() || (r.changed() && !r.dragged()) {
                         set.begin_set_parameter(&self.settings.amount);
@@ -145,6 +161,9 @@ impl FixPage {
                 });
             } else {
                 ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink(false).show(ui, |ui| {
+                    if let Some(t) = &tempo {
+                        advise(ui, t);
+                    }
                     let mut gone = None;
                     for part in &mut song.parts {
                         let by_hand = ["You’ve changed this one by hand, so it plays your version. See Edit.".to_string()];

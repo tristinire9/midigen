@@ -46,7 +46,7 @@ Drop in a file and say what each instrument is. Midigen:
 - adds missing pedal changes where chords run together, moves badly timed ones, removes flutters, and plays the pedal in if there's none (piano and electric piano)
 - gives strings, brass, winds, pads and organ the swells and fades of real players, joins their slurs, adds breaths to long wind and brass lines, and strums blocked guitar chords
 - gives a part that's exactly on the grid a player's timing
-- leaves the timing alone, and says so, when a part wasn't played to the file's tempo
+- leaves the timing alone when a part wasn't played to the file's tempo, and works out what tempo it was played at
 
 Everything else in the file is kept as it was. Compare **Fixed** with **Original** before you export.
 
@@ -133,6 +133,8 @@ Swell, vibrato, pitch bend and pedal belong to the whole channel, as MIDI has it
 4. For each part, add an instrument track with the sound you want, set its input to **Midigen** on the same channel, and turn on its monitor button.
 5. Play again. Switch between **Fixed** and **Original** to compare. Record onto those tracks to keep the result as MIDI.
 
+If a part wasn't played to your song's tempo, its timing is left alone and Midigen says what tempo it sounds like, and the time signature if it's sure. It lists what to change in Studio One so the timing fix can work: keep your tracks at their own speed, set the tempo, and line the first strong beat up with a bar. Midigen can't change your song's tempo itself. Use **Undo** in Studio One if you don't like the result.
+
 Prefer files? **Save fixed MIDI** writes one file with a track per part, to drag onto your tracks. **Open a MIDI file** works too, without step 2.
 
 ### Mix
@@ -193,6 +195,7 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/fit.js` | Reads chords from MIDI, so new parts fit it |
 | `src/listen.js` | Hears a track's chords, key, tune, pedal and timing |
 | `src/accompany.js` | Writes a part to go with it |
+| `src/tempo.js` | Hears what tempo a part was played at, and says how to match the song to it |
 | `src/mix.js`, `src/master.js` | Mixing pointers and the steps of a master |
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/bandpage.js`, `src/fixpage.js` | The pages: Create, Accompany and Fix a MIDI |

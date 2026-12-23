@@ -75,6 +75,12 @@ impl Engine {
         }).to_string())
     }
 
+    /// Listens for the tempo of parts that weren't played to the song's
+    pub fn tempo(&self, song: &Song) -> Result<Advice, String> {
+        let parts: Vec<_> = song.parts.iter().filter(|p| p.recipe.is_none()).collect();
+        self.ask("tempo", json!({ "tempos": song.tempos, "meter": song.meter, "parts": parts }).to_string())
+    }
+
     pub fn open(&self, bytes: &[u8]) -> Result<Opened, String> {
         self.ask("open", serde_json::to_string(bytes).map_err(|e| e.to_string())?)
     }
@@ -91,6 +97,16 @@ pub struct Repaired {
     pub notes: Vec<[i32; 4]>,
     pub cc: Vec<[i32; 3]>,
     pub says: Vec<String>,
+    /// It wasn't played to the song's tempo
+    #[serde(default)]
+    pub free: bool,
+}
+
+/// What tempo the parts sound like, and what to change in the song to suit
+#[derive(Clone, Debug, Deserialize)]
+pub struct Advice {
+    pub line: String,
+    pub steps: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,7 +143,7 @@ impl Opened {
 /// What each part comes to: the user's own version where there is one, else the repaired one
 pub fn finished(song: &Song, repaired: &[Repaired]) -> Vec<Repaired> {
     song.parts.iter().zip(repaired).map(|(p, r)| match p.edit.as_ref().filter(|e| e.on) {
-        Some(e) => Repaired { inst: r.inst.clone(), notes: e.tidy(), cc: e.cc.clone(), says: vec![] },
+        Some(e) => Repaired { inst: r.inst.clone(), notes: e.tidy(), cc: e.cc.clone(), says: vec![], free: false },
         None => r.clone(),
     }).collect()
 }
@@ -216,6 +232,8 @@ pub struct View {
     pub instruments: Vec<Instrument>,
     /// What was done to each channel's part
     pub says: Vec<(u8, Vec<String>)>,
+    /// Set when the parts weren't played to the song's tempo
+    pub tempo: Option<Arc<Advice>>,
     pub message: String,
     pub listening: bool,
     pub choices: Option<Arc<Choices>>,
@@ -281,6 +299,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     let mut latest: Vec<Repaired> = vec![];
     let mut done = (0, 0);
     let mut hand = 0;
+    let mut timed = 0;
     // What the accompaniment was last checked against, and the music the page was told about
     let (mut followed, mut read) = ((0, 0, 0, false, false), 0);
     let mut fixed = Score::default();
@@ -391,6 +410,13 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             }
             *shared.score.lock().unwrap() = Some(Arc::new(all));
             shared.score_waiting.store(true, Ordering::Release);
+        }
+
+        // Last, so the music never waits for it
+        if timed != now.rev && latest.len() == now.parts.len() {
+            timed = now.rev;
+            let advice = if latest.iter().any(|r| r.free) { engine.tempo(&now).ok().map(Arc::new) } else { None };
+            shared.view.lock().unwrap().tempo = advice;
         }
 
         match job {
@@ -560,6 +586,26 @@ mod tests {
         assert!(r[2].cc.iter().filter(|c| c[1] == 11).count() > 20, "strings swell");
         assert!(r[1].cc.is_empty() && r[3].cc.is_empty());
         assert!(r.iter().all(|x| !x.says.is_empty()));
+    }
+
+    #[test]
+    fn a_band_at_another_tempo_is_told_which() {
+        let e = Engine::new().unwrap();
+        let mut s = band();
+        assert!(e.repair(&s, 80).unwrap().iter().all(|r| !r.free));
+        // Five minutes played at 100, in a song at 122.7, starting between beats
+        for p in &mut s.parts {
+            let one = p.notes.clone();
+            p.notes = (0..32).flat_map(|k| one.iter().map(move |n| [((n[0] + k * 15360) as f64 * 1.227) as i32 + 700, n[1], n[2], n[3]])).collect();
+        }
+        s.tempos = vec![Tempo::new(0, 122.7)];
+        assert!(e.repair(&s, 80).unwrap().iter().all(|r| r.free));
+        let from = Instant::now();
+        let t = e.tempo(&s).unwrap();
+        println!("{} in {:?}", t.line, from.elapsed());
+        assert!(t.line.starts_with("It sounds like 100 BPM"), "{}", t.line);
+        assert!(t.steps.len() >= 4);
+        assert!(from.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

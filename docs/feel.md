@@ -87,3 +87,16 @@ python3 scripts/study/held-notes.py path/to/urmp
 `fixBand` repairs parts in the light of each other. They share the rhythm they line up to, the band's distance from the beat, its slow drift, and the harmony the pedal follows. Drums and bass count for more when working out where the band is. Each player keeps their own lean, up to 12 ms, and half of the small differences between notes that land together. When everyone drifts it's kept as feel; when one player does it alone it's treated as a slip. With no click to go by, the others close up to the drummer.
 
 In `test/fix.test.js`, eight three-piece takes knocked about by 28 ms come back at least 15% closer to each other than when each part is fixed alone.
+
+## Hearing the tempo of a part
+
+When a part doesn't follow the song's tempo, `src/tempo.js` listens for its own. It works in milliseconds: it tries every speed from 50 to 190 BPM on 8 seconds at a time, and scores how well the notes agree on the beat, what divides it, and how beats pair into bars.
+
+| Tried on | Result |
+| --- | --- |
+| 250 real drum takes from Groove, 4/4, played to a click | 60% exact, 18% half or double (the same grid), 2% called drifting, 6% no answer, 14% another level of the beat, mostly 3 for 2. For nearly all of that last group the right tempo is the second one offered |
+| How close the exact ones were | Within 0.05% for nine in ten |
+| 40 made piano takes drifting up to 8% either way | 38 called drifting, 35 of those within 6% of the typical tempo or its double |
+| 450 runs of random notes | No tempo made up |
+
+It goes by the first 90 seconds. The time signature is only told as three or four in a bar, so six-eight is often heard as one of those. Concert piano mostly gets no answer, because its tempo bends too far.

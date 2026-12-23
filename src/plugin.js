@@ -4,6 +4,7 @@ import { INSTRUMENTS } from './presets.js';
 import { hasFades } from './shape.js';
 import { fixBand, GRIDS } from './fix.js';
 import { describe } from './report.js';
+import { hearTempo, tellTempo } from './tempo.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
 import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } from './create.js';
@@ -40,8 +41,15 @@ export function fix(json) {
   return JSON.stringify(done.map((r, i) => {
     const kept = cc(parts[i].cc).filter((e) => !(r.cc && e.cc === pedalIn) && !(r.curve && e.cc === fadeCc));
     const all = [...kept, ...(r.cc ?? []), ...(r.curve ?? []).map((e) => ({ ...e, cc: fadeCc }))].sort((a, b) => a.t - b.t);
-    return { inst: names[i], notes: flatNotes(r.notes), cc: flatCc(all), says: describe(r.report, { count: parts[i].notes.length, amount }) };
+    return { inst: names[i], notes: flatNotes(r.notes), cc: flatCc(all), free: r.report.free, says: describe(r.report, { count: parts[i].notes.length, amount }) };
   }));
+}
+
+/** For parts that weren't played to the song's tempo: what it sounds like, and what to change in the song. */
+export function tempo(json) {
+  const { tempos, meter, parts } = JSON.parse(json);
+  const song = { ppq: PPQ, tempos, meter };
+  return JSON.stringify(tellTempo(hearTempo(parts.map((p) => ({ notes: notes(p.notes), drums: !!INSTRUMENTS[p.inst]?.drums })), song), song));
 }
 
 /** Opens a MIDI file, given as a list of bytes. Each part gets a channel of its own. */
