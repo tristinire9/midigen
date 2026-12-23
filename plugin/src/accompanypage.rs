@@ -145,7 +145,7 @@ impl AccompanyPage {
                 });
                 let now = if chords.is_empty() { &r.text } else { &chords };
                 let mut text = self.typed.clone().unwrap_or_else(|| now.clone());
-                let box_ = TextEdit::multiline(&mut text).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0));
+                let box_ = TextEdit::multiline(&mut text).id(egui::Id::unique("heard chords")).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0));
                 let shown = ui.add(box_);
                 if shown.lost_focus() && text != *now {
                     self.put_right(text.clone());

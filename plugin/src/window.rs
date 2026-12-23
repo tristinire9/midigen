@@ -138,7 +138,7 @@ impl Window {
     }
 }
 
-fn style(ctx: &egui::Context) {
+pub(crate) fn style(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [("regular", include_bytes!("regular.ttf").as_slice()), ("bold", include_bytes!("bold.ttf"))] {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
