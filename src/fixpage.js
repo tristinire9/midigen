@@ -8,7 +8,7 @@ import { fixBand, pedalMoves } from './fix.js';
 import { describe } from './report.js';
 import { hearTempo, tellTempo } from './tempo.js';
 import { FADE_INPUTS, hasFades } from './shape.js';
-import { $, esc, named, options, within, on, fileName, save } from './ui.js';
+import { $, esc, options, players, within, on, fileName, save } from './ui.js';
 
 export function fixPage({ player, frame }) {
   let file = null;
@@ -160,7 +160,7 @@ export function fixPage({ player, frame }) {
     }
   };
 
-  $('fInst').innerHTML = named(INSTRUMENTS);
+  $('fInst').innerHTML = players(INSTRUMENTS);
   on('choose', 'click', () => $('file').click());
   on('again', 'click', () => $('file').click());
   on('file', 'change', (e) => { load(e.target.files[0]); e.target.value = ''; });

@@ -3,6 +3,11 @@ export const $ = (id) => document.getElementById(id);
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export const options = (list) => list.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
 export const named = (table) => options(Object.entries(table).map(([k, v]) => [k, v.name]));
+/** Instruments, listed by family. ids: only these. */
+export const players = (table, ids = Object.keys(table)) => {
+  const of = (family) => options(ids.filter((id) => table[id].family === family).map((id) => [id, table[id].name]));
+  return `${of(undefined)}<optgroup label="Orchestra">${of('Orchestra')}</optgroup>`;
+};
 export const within = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 export const on = (id, type, fn) => $(id).addEventListener(type, fn);
 

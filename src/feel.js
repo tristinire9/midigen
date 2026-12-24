@@ -71,9 +71,10 @@ export const FADES = {
   strings: { joined: [-2, -1.8, -0.8, -0.6, -0.8, -1.4, -2.2, -2.5, -2.1, -1.5], last: [-1.4, -0.8, -0.5, -0.2, -0.1, -0.7, -2, -2.8, -4.4, -6.7], phrase: [-1.6, 0, 0.5, 0.5, 0.2, 1.1, -4.1], join: 100 },
   wind: { joined: [-1.7, -0.9, -0.5, -0.7, -0.9, -1, -1.1, -1.2, -0.8, -0.5], last: [-0.5, -0.1, -0.1, -0.4, -0.5, -1.2, -1.8, -3.2, -4.2, -5], phrase: [-0.1, 0.5, 0.4, 0.8, 0.3, 0, -2.6], join: 80, breath: 13 },
   brass: { joined: [-0.2, 0, 0, 0, 0, 0, 0, 0, -0.2, -0.4], last: [0.4, -0.2, -0.3, -0.3, -0.6, -1, -1.3, -1.9, -3.1, -6], phrase: [0, 0.3, 0, 0.4, 0.5, 0, -1.5], join: 40, breath: 8.5 },
-  // Not measured: a slow bloom for pads, and for organ only the foot leaning on the swell pedal
-  pad: { joined: [-3, -1.6, -0.6, 0, 0, 0, -0.4, -0.9, -1.4, -2], last: [-3, -1.6, -0.6, 0, 0, -0.4, -1.2, -2.4, -4, -6], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1.5] },
-  organ: { joined: [0, 0], last: [0, 0], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1] },
+  // Not measured: a slow bloom for pads, and for organ only the foot leaning on the swell pedal.
+  // lap: ms a note that changes lasts into the next one, while others are held on
+  pad: { joined: [-3, -1.6, -0.6, 0, 0, 0, -0.4, -0.9, -1.4, -2], last: [-3, -1.6, -0.6, 0, 0, -0.4, -1.2, -2.4, -4, -6], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1.5], lap: 140 },
+  organ: { joined: [0, 0], last: [0, 0], phrase: [-1, 0, 0.5, 0.5, 0.5, 0, -1], lap: 20 },
 };
 // Bowed and blown notes held for less than `share` of the time to the next, and under `ms`, are played
 // detached. Under `quick` ms every note is short, and a gap over `gap` ms is enough. All of these stay level instead of swelling.

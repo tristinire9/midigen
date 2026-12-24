@@ -3,7 +3,8 @@
 import { parseChord, detectKey, scaleOf, voice, near, mod12, parseProgression } from './theory.js';
 import { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } from './feel.js';
 import { shapePart } from './shape.js';
-import { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, playedIn } from './presets.js';
+import { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, SHARED, playedIn } from './presets.js';
+import { holdOver, shareOut, leadAll } from './voicing.js';
 
 export const PPQ = 480;
 
@@ -231,6 +232,7 @@ export function generate(song) {
   };
   const quickest = 15000 / song.bpm < 85 ? 0.5 : 0.25; // sixteenths, while hands can keep up
   const ctx = { rise, myTurn, quickest, human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, sixteenths, total, length, ms, tick, chords, warp, stretches, stretchAt };
+  ctx.shares = share(ctx);
   const parts = song.parts.map((p) => makePart(p, ctx));
   // Drums live on channel 10; everyone else gets the next free channel
   let ch = 0;
@@ -241,6 +243,33 @@ export function generate(song) {
     p.channel = ch;
   }
   return { song, parts, chords, key, length, bar: bar * PPQ, meter: beat.meter };
+}
+
+const howIn = (c, part) => (c.look ? playedIn(c.look.style, part) : part);
+
+/**
+ * Players with one note each make up the chords between them, so no two parts are written without
+ * the other. A muted one keeps its note: muting is for listening, and shouldn't change the rest.
+ * Returns, for each chord, each part's pitch by its id.
+ */
+function share({ song, chords, mood }) {
+  const bassed = song.parts.some((p) => INSTRUMENTS[p.inst].bass);
+  const seen = new Map();
+  const rows = [];
+  const out = chords.map(() => new Map());
+  chords.forEach((c, i) => {
+    if (c.chord.rest) return;
+    const players = song.parts.filter((p) => INSTRUMENTS[p.inst].one && !INSTRUMENTS[p.inst].bass && SHARED.includes(howIn(c, p).style)).map((p) => {
+      const I = INSTRUMENTS[p.inst];
+      return { id: p.id, center: clamp(I.center + p.octave * 12 + (c.look?.mood ?? mood).shift * 0.4, I.lo + 5, I.hi - 5), lo: I.lo, hi: I.hi };
+    }).sort((a, b) => a.center - b.center);
+    if (!players.length) return;
+    const same = `${c.n} ${c.look?.style}`;
+    if (!seen.has(same)) seen.set(same, shareOut(c.chord, players, bassed));
+    rows.push({ i, players, all: seen.get(same) });
+  });
+  if (rows.length) leadAll(rows.map((r) => r.all), (k) => chords[rows[k].i].chord.bass).forEach((v, k) => rows[k].players.forEach((p, j) => out[rows[k].i].set(p.id, v[j])));
+  return out;
 }
 
 function makePart(part, ctx) {
@@ -257,21 +286,29 @@ function makePart(part, ctx) {
   else {
     let prev = null;
     const line = { last: null };
+    const held = []; // chords to hold on through where they share notes
     chords.forEach((c, i) => {
       if (c.chord.rest || c.e - c.s < EPS) return;
       const shift = part.octave * 12;
-      const how = c.look ? playedIn(c.look.style, part) : part;
+      const how = howIn(c, part);
+      const holds = I.long && how.density < 2 && how.style === (I.bass ? 'roots' : 'hold');
+      const hold = (notes) => held.push({ from: c.s, to: c.e, notes, c, density: how.density });
       const here = c.look ? { ...ctx, ...c.look } : ctx;
       const { mood } = here;
+      if (I.bass && holds) return hold([bassRoot(c, I, shift)]);
       if (I.bass) return bassLine(how, c, chords[i + 1] ?? chords[0], I, shift, here, emit, rand);
       if (how.style === 'melody') return melody(how, c, I, shift, here, emit, line);
+      const mine = ctx.shares[i].get(part.id);
+      if (mine !== undefined) return holds ? hold([mine]) : chordPart(how, c, [mine], I, shift, here, emit, rand, line);
       const lift = Math.round(mood.shift * 0.7);
       const notes = voice(c.chord, prev, {
-        size: I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && c.chord.iv.length > 2, rootless: false,
+        size: I.one ? 3 : I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && !I.one && c.chord.iv.length > 2, rootless: false,
       });
       prev = notes;
+      if (holds) return hold(notes.map((n) => n + shift));
       chordPart(how, c, notes.map((n) => n + shift), I, shift, here, emit, rand, line);
     });
+    sustain(held, I, ctx, emit, rand, raw);
   }
 
   // Groove, dynamics and human looseness. Notes struck together move together, and
@@ -304,12 +341,15 @@ function makePart(part, ctx) {
     const stray = onPulse && !I.drums ? clamp(L.ms, -10 * human, 10 * human) : L.ms;
     const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + stray) + n.delay)), 0, length - 1);
     // Fingers come up by the chord change, so nothing old is caught by the next pedal press
-    const end = n.c ? Math.min(tick(n.t + n.d), n.c.end) : Math.min(t + ms(60), length);
+    const stop = n.c ? n.until ?? n.c.end : length;
+    const end = n.c ? Math.min(tick(n.t + n.d), stop) : Math.min(t + ms(60), length);
     const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
     const v = clamp(Math.round((base + phrase + L.v + line + n.lean) * (part.level / 100)), 1, 127);
-    const p = Math.round(n.p);
+    let p = Math.round(n.p);
+    // Nobody can play below or above their instrument
+    if (I.one) { while (p < I.lo) p += 12; while (p > I.hi) p -= 12; }
     if (p < 0 || p > 127) continue;
-    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length });
+    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: stop });
   }
   const pedalled = part.pedal && !I.drums;
   const moves = pedalled ? pedal(ctx) : [];
@@ -322,12 +362,14 @@ function makePart(part, ctx) {
   }
   notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
 
+  if (I.one) for (let i = 0; i + 1 < notes.length; i++) notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
+
   const { out } = song.pedal;
   // Held sounds get their player's swells, joins and breaths; strums are already played in
   const fades = song.fades ?? { cc: 11, amount: 1 };
   let curve = [];
   if (I.fade && fades.amount) {
-    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1) });
+    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1), ties: true });
     notes = tidy(made.notes, length);
     curve = made.curve;
   }
@@ -340,6 +382,24 @@ function makePart(part, ctx) {
     cc: [...(pedalled && out === 'cc' ? footwork(moves, ctx) : []), ...curve.map((e) => ({ t: e.t, cc: fades.cc, v: e.v }))],
     curve,
   };
+}
+
+// Chords on a sound that doesn't die away. Only the notes that change are played.
+function sustain(held, I, { song, bar, human, tick }, emit, rand, raw) {
+  const kept = holdOver(held, {
+    most: I.long * (held.some((s) => s.density) ? 1 : 1.5), secs: (from, to) => ((to - from) * 60) / song.bpm, bar,
+  });
+  let down = [];
+  for (const n of kept) {
+    const { c, notes } = held[n.i];
+    down = down.filter((o) => o.to > n.from + EPS);
+    const over = down.filter((o) => o.from < n.from - EPS).length;
+    down.push(n);
+    const top = notes.length > 1 && n.p === Math.max(...notes);
+    // One that joins others already sounding comes in under them
+    emit(c, n.from, n.to - n.from, n.p, 1 - 0.1 * (over / notes.length), clamp(gauss(rand) * 7, -14, 14) * human, (top ? PIANO.topLoud / 2 : 0) + gauss(rand) * 3 * human);
+    raw.at(-1).until = tick(n.to);
+  }
 }
 
 // One pitch can't sound twice at once: the earlier note stops where the next begins
@@ -683,11 +743,13 @@ function vary(hits, c, { human, pulse, sixteenths }, rand) {
   return out;
 }
 
+const bassRoot = (c, I, shift) => near(c.chord.bass, I.center + shift - 2, I.lo + shift, I.hi + shift);
+
 function bassLine(part, c, next, I, shift, ctx, emit, rand) {
   const { mood, beat, bar, pulse, scale, human, rise, quickest } = ctx;
   const lo = I.lo + shift;
   const hi = I.hi + shift;
-  const root = near(c.chord.bass, I.center + shift - 2, lo, hi);
+  const root = bassRoot(c, I, shift);
   const fifthIv = c.chord.iv.find((v) => v >= 6 && v <= 8) ?? 0;
   const fifth = near(c.chord.root + fifthIv, root + 4, lo, hi);
   const { style, density } = part;

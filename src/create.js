@@ -3,7 +3,7 @@
 // a channel (0 for the usual one).
 import { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
-import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
+import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
 import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
@@ -26,7 +26,7 @@ export const createAbout = () => JSON.stringify({
   moods: list(MOODS),
   grooves: list(GROOVES, (g) => ({ swing: Math.round(g.swing8 * 100) })),
   beats: list(BEATS, (b, id) => ({ name: `${b.name}, ${b.meter.join('/')}`, meter: b.meter, bar: barOf(id), unit: unitOf(id) })),
-  instruments: list(INSTRUMENTS, (i, id) => ({ style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: STYLES[s] })) })),
+  instruments: list(INSTRUMENTS, (i, id) => ({ family: i.family ?? '', style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: styleName(id, s) })) })),
   starters: list(STARTERS),
   keys: [{ id: 'auto', name: 'Work it out' }, ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => ({ id: `${tonic}:${mode}`, name: keyName({ tonic, mode }) })))],
   pedals: PEDAL_INPUTS.map((p) => ({ id: `${p.cc}`, name: `${p.cc}: ${p.name}` })),
@@ -78,7 +78,7 @@ export function createPlay(json) {
     chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
-      id: p.id, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
+      id: p.id, long: !!INSTRUMENTS[p.inst].long, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
       notes: p.notes.map((n) => [n.t * K, n.d * K, n.p, n.v]),
       cc: [...p.cc].sort((a, b) => a.t - b.t).map((e) => [e.t * K, e.cc, e.v]),
       feet: p.pedal.map((m) => [m.t * K, +m.down]),

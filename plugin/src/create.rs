@@ -128,6 +128,8 @@ pub struct Beat {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Playable {
+    /// Where it's listed: Orchestra, or empty
+    pub family: String,
     pub id: String,
     pub name: String,
     pub style: String,
@@ -161,6 +163,8 @@ pub struct Placed {
 #[derive(Clone, Debug, Deserialize)]
 pub struct MadePart {
     pub id: u32,
+    /// Its notes go on for as long as they're held
+    pub long: bool,
     pub name: String,
     pub channel: u8,
     pub drums: bool,
@@ -245,6 +249,7 @@ pub fn add(score: &mut Score, made: &Made, from: i32) {
         return;
     }
     score.made = Some((from, from + made.whole, mask));
+    score.held = live().filter(|p| p.long).fold(0, |m, p| m | bit(p.channel));
     score.edited &= !mask;
     score.events.retain(|e| mask & bit(e.channel) == 0);
     score.controls.retain(|c| mask & bit(c.0) == 0);

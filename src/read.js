@@ -1,5 +1,6 @@
 // Opens a MIDI file, keeping every event so it can be written back unharmed.
 import { PPQ } from './engine.js';
+import { INSTRUMENTS } from './presets.js';
 
 /**
  * Returns { ppq, format, tracks, parts, tempos, meter, length }. Times are in ticks,
@@ -88,7 +89,10 @@ export function readMidi(b) {
 /** A guess at what's playing, from the channel, the sound asked for, the name and the range. */
 export function guessInstrument({ channel, program, name, notes }) {
   if (channel === 10) return 'drums';
-  const said = [[/drum|kit|perc/i, 'drums'], [/bass/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|viola|cello|orchestra/i, 'strings'], [/brass|trumpet|trombone|horn|tuba/i, 'brass'], [/flute|sax|oboe|clarinet|bassoon|wind/i, 'wind'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
+  // A part Midigen made says exactly what it is
+  const own = Object.keys(INSTRUMENTS).find((id) => INSTRUMENTS[id].name === name);
+  if (own) return own;
+  const said = [[/drum|kit|perc/i, 'drums'], [/(double|contra) ?bass(?!oon)/i, 'basses'], [/bass(?!oon)/i, 'bass'], [/rhodes|e\.?p\b|electric p|wurl/i, 'epiano'], [/piano|keys|grand/i, 'piano'], [/organ/i, 'organ'], [/guit/i, 'guitar'], [/string|violin|viola|cello|orchestra/i, 'strings'], [/brass|trumpet|trombone|horn|tuba/i, 'brass'], [/flute|sax|oboe|clarinet|bassoon|wind/i, 'wind'], [/pad/i, 'pad'], [/lead/i, 'lead'], [/pluck|arp/i, 'pluck']].find(([re]) => re.test(name));
   if (said) return said[1];
   if (program) {
     const g = program >> 3;

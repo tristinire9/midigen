@@ -368,7 +368,7 @@ test('every way of playing keeps each instrument on the grid and in key, in any 
       assert.ok(n.t % 120 === 0 || (style === 'tinkle' && grace), `${playing} ${beat} ${inst} at ${n.t}`);
       if (!INSTRUMENTS[inst].drums && !INSTRUMENTS[inst].bass) assert.ok([0, 2, 4, 5, 7, 9, 11].includes(n.p % 12), `${playing} ${inst} pitch ${n.p}`);
     }
-    if (!INSTRUMENTS[inst].drums) for (let b = 0; b < 4; b++) assert.ok(r.parts[0].notes.some((n) => n.t === b * bar) || (style === 'tinkle' && INSTRUMENTS[inst].solo) || style === 'melody' || style === 'follow', `${playing} ${beat} ${inst} bar ${b + 1}`);
+    if (!INSTRUMENTS[inst].drums) for (let b = 0; b < 4; b++) assert.ok(r.parts[0].notes.some((n) => n.t === b * bar || (INSTRUMENTS[inst].long && n.t < b * bar && n.t + n.d > b * bar + 60)) || (style === 'tinkle' && INSTRUMENTS[inst].solo) || style === 'melody' || style === 'follow', `${playing} ${beat} ${inst} bar ${b + 1}`);
   }
 });
 

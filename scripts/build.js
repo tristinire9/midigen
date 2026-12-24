@@ -22,10 +22,10 @@ async function join(files) {
 }
 
 /** The script inside the Studio One plug-in, which runs it without a browser. */
-export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'tempo', 'suggest', 'create', 'fit', 'listen', 'accompany', 'mix', 'master', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
+export const buildPlugin = async () => `// Made from src/ by npm run build. Don't edit.\n${await join(['theory', 'presets', 'feel', 'shape', 'voicing', 'engine', 'midi', 'read', 'fix', 'report', 'tempo', 'suggest', 'create', 'fit', 'listen', 'accompany', 'mix', 'master', 'plugin'])}\nglobalThis.midigen = pluginModule;\n`;
 
 export async function build() {
-  const js = await join(['theory', 'presets', 'feel', 'shape', 'engine', 'midi', 'read', 'fix', 'report', 'tempo', 'suggest', 'create', 'listen', 'accompany', 'zip', 'audio', 'ui', 'fixpage', 'bandpage', 'app']);
+  const js = await join(['theory', 'presets', 'feel', 'shape', 'voicing', 'engine', 'midi', 'read', 'fix', 'report', 'tempo', 'suggest', 'create', 'listen', 'accompany', 'zip', 'audio', 'ui', 'fixpage', 'bandpage', 'app']);
   const font = await readFile(new URL('../src/font/schibsted-grotesk-latin-wght-normal.woff2', import.meta.url), 'base64');
   const css = (await src('style.css')).replace('/*FONT*/', `data:font/woff2;base64,${font}`);
   return (await src('page.html')).replace('/*CSS*/', () => `\n${css}`).replace('/*JS*/', () => js);

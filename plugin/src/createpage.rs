@@ -37,6 +37,8 @@ enum Tab {
     Pedal,
     Song,
 }
+/// One channel each, with drums on 10
+const MOST_PARTS: usize = 15;
 const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
 
 /// The selected chords. There's always at least one.
@@ -169,6 +171,23 @@ fn swap(c: &Choices, p: &mut Player, inst: &str) {
         let channel = if drums(&p.inst) == drums(inst) { p.channel } else { 0 };
         *p = Player { level: p.level, density: p.density, mute: p.mute, channel, ..new };
     }
+}
+
+/// Keeps every part on the channel it's playing on now, which its instrument is listening to
+fn settle(tune: &mut Tune, made: &Made) {
+    for p in &mut tune.parts {
+        if let Some(x) = made.parts.iter().find(|x| x.id == p.id) {
+            p.channel = x.channel;
+        }
+    }
+}
+
+/// Deletes a part. Without settling first, those after it would move up a channel.
+fn remove(tune: &mut Tune, made: Option<&Made>, id: u32) {
+    if let Some(m) = made {
+        settle(tune, m);
+    }
+    tune.parts.retain(|p| p.id != id);
 }
 
 /// Styles a held pedal would undo or smear, as in `src/engine.js`
@@ -542,6 +561,7 @@ impl CreatePage {
         let mut by_hand = None;
         let instruments = names(&c.instruments, |i| (&i.id, &i.name));
         let mut gone = None;
+        let several = tune.parts.len() > 1;
         for (i, p) in tune.parts.iter_mut().enumerate() {
             let Some(kind) = c.instruments.iter().find(|k| k.id == p.inst) else { continue };
             let open = self.open == Some(p.id);
@@ -549,10 +569,10 @@ impl CreatePage {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 let (area, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                 ui.painter().rect_filled(area, 3.0, if p.mute { LINE } else { COLOURS[i % 6] });
-                if let Some(inst) = choose(ui, ("inst", p.id), 185.0, &p.inst, &instruments) {
+                if let Some(inst) = choose(ui, ("inst", p.id), 175.0, &p.inst, &instruments) {
                     swap(c, p, &inst);
                 }
-                if let Some(style) = choose(ui, ("style", p.id), 225.0, &p.style, &kind.styles) {
+                if let Some(style) = choose(ui, ("style", p.id), 205.0, &p.style, &kind.styles) {
                     restyle(c, p, style);
                 }
                 let usual = made.and_then(|m| m.parts.iter().find(|x| x.id == p.id)).map_or(0, |x| x.channel);
@@ -568,6 +588,9 @@ impl CreatePage {
                 }
                 if ui.button(if open { "Less" } else { "More" }).clicked() {
                     self.open = if open { None } else { Some(p.id) };
+                }
+                if ui.add_enabled(several, egui::Button::new("Delete")).on_hover_text("Takes this part out. Undo brings it back.").on_disabled_hover_text("A song needs at least one part").clicked() {
+                    gone = Some(p.id);
                 }
             });
             if open {
@@ -596,33 +619,35 @@ impl CreatePage {
                             by_hand = Some(p.id);
                         }
                     }
-                    if ui.button("Remove").clicked() {
-                        gone = Some(p.id);
-                    }
                     if kind.fades {
                         soft(ui, "Held notes swell and fade like its players’ do.");
                     }
                 });
             }
         }
-        if let Some(id) = gone.filter(|_| tune.parts.len() > 1) {
-            tune.parts.retain(|p| p.id != id);
+        if let Some(id) = gone.filter(|_| several) {
+            remove(tune, made, id);
         }
         ui.horizontal(|ui| {
-            if tune.parts.len() < 12 && let Some(inst) = choose(ui, "add", 185.0, "", &instruments) {
-                let id = tune.parts.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-                tune.parts.extend(fresh_part(c, &inst, id));
+            if tune.parts.len() >= MOST_PARTS {
+                soft(ui, "That’s as many parts as it can play");
+                return;
             }
-            soft(ui, if tune.parts.len() < 12 { "Add a part" } else { "That’s as many parts as it can play" });
+            // Listed apart, or the orchestra is a long scroll away
+            let (orchestra, band): (Vec<_>, Vec<_>) = c.instruments.iter().cloned().partition(|i| i.family == "Orchestra");
+            for (says, list) in [("Add a part", band), ("Add from the orchestra", orchestra)] {
+                soft(ui, says);
+                if let Some(inst) = choose(ui, says, 175.0, "", &names(&list, |i| (&i.id, &i.name))) {
+                    let id = tune.parts.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                    tune.parts.extend(fresh_part(c, &inst, id));
+                }
+            }
         });
         if let (Some(id), Some(m)) = (by_hand, made) {
             // The others stay on the channels their instruments are listening to
-            for p in &mut tune.parts {
-                if p.id == id {
-                    (p.mute, p.channel) = (true, 0);
-                } else if let Some(x) = m.parts.iter().find(|x| x.id == p.id) {
-                    p.channel = x.channel;
-                }
+            settle(tune, m);
+            if let Some(p) = tune.parts.iter_mut().find(|p| p.id == id) {
+                (p.mute, p.channel) = (true, 0);
             }
         }
         by_hand.is_some()
@@ -944,6 +969,20 @@ mod tests {
         assert_eq!((p.id, p.style.as_str(), p.level, p.channel, p.pedal), (3, "hold", 80, 5, false));
         swap(&c, &mut p, "drums");
         assert_eq!((p.style.as_str(), p.channel), ("kit", 0));
+    }
+
+    #[test]
+    fn deleting_a_part_leaves_the_others_on_their_channels() {
+        let e = Engine::new().unwrap();
+        let mut t = e.start("orchestra").unwrap();
+        let before = e.make(&t, 76.0, 1, &[]).unwrap();
+        let (gone, last) = (t.parts[1].id, t.parts.last().unwrap().id);
+        remove(&mut t, Some(&before), gone);
+        let after = e.make(&t, 76.0, 1, &[]).unwrap();
+        assert_eq!(after.parts.len(), before.parts.len() - 1);
+        let on = |m: &Made, id| m.parts.iter().find(|p| p.id == id).map(|p| p.channel);
+        assert_eq!((on(&after, gone), on(&after, last)), (None, on(&before, last)));
+        assert!(after.parts.iter().all(|p| on(&before, p.id) == Some(p.channel)));
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { INSTRUMENTS, MOODS, BEATS } from './presets.js';
 import { PIANO, gauss, wander } from './feel.js';
 import { rng, tidy, footwork } from './engine.js';
 import { shapePart } from './shape.js';
+import { muddy, leading, cheapest, holdOver } from './voicing.js';
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const EPS = 1e-6;
@@ -45,16 +46,12 @@ export function lineFor({ inst, line, style, mood }) {
   const I = INSTRUMENTS[inst];
   const M = MANNERS[style];
   if (I.bass) return M.bass;
-  if (['wind', 'lead'].includes(inst)) return 'counter';
-  if (inst === 'pluck') return 'arp';
+  if (I.tune) return 'counter';
+  if (['pluck', 'harp'].includes(inst)) return 'arp';
   if (['piano', 'epiano', 'guitar'].includes(inst)) return M.upper === 'held' ? 'arp' : 'rhythm';
-  if (inst === 'strings' && ['tense', 'energetic', 'epic'].includes(mood) && ['cinematic', 'rock', 'house'].includes(style)) return 'short';
+  if (I.fade === 'strings' && ['tense', 'energetic', 'epic'].includes(mood) && ['cinematic', 'rock', 'house'].includes(style)) return 'short';
   return M.upper;
 }
-
-// The lowest a pair of notes can sit and still be told apart, by the interval between them
-const LOWEST = [0, 52, 51, 48, 47, 45, 35, 37, 41, 41, 41, 41];
-export const muddy = (low, high) => high - low < 12 && low < LOWEST[high - low];
 
 const rubs = (a, b) => { const d = Math.abs(a - b); return d % 12 === 1 || d % 12 === 11 ? (d < 14 ? 1 : 0.4) : 0; };
 
@@ -69,25 +66,6 @@ function rub(heard, others, p, from, to) {
   }
   for (const n of others) { if (n.t >= to) break; const over = Math.min(n.t + n.d, to) - Math.max(n.t, from); if (over > 0) x += rubs(p, n.p) * over; }
   return x / ppq;
-}
-
-/** The cheapest way through a row of choices, looking at each and at every step between two */
-function cheapest(rows, step) {
-  let now = rows[0].map((c) => c.cost);
-  const from = [];
-  for (let i = 1; i < rows.length; i++) {
-    const back = [];
-    now = rows[i].map((c, j) => {
-      let top = Infinity;
-      rows[i - 1].forEach((b, k) => { const x = now[k] + (now[k] >= top ? 0 : step(b, c, i)); if (x < top) { top = x; back[j] = k; } });
-      return top + c.cost;
-    });
-    from.push(back);
-  }
-  let j = now.indexOf(Math.min(...now));
-  const out = [rows.at(-1)[j]];
-  for (let i = from.length - 1; i >= 0; i--) { j = from[i][j]; out.unshift(rows[i][j]); }
-  return out;
 }
 
 const tonesOf = (c) => c.iv.map((v) => mod12(c.root + v));
@@ -262,6 +240,10 @@ function bassPart(ctx) {
     if (b.h.role === 'walk' && !tonesOf(b.h.c).includes(mod12(b.p)) && jump > 2) cost += 3;
     return cost;
   });
+  if (I.long && line === 'roots' && density < 2) {
+    const all = path.map(({ p, h }) => ({ from: h.t, to: h.until, notes: [p] }));
+    return holdOver(all, { most: lasts(I, density), secs: secsOf(ctx), bar: heard.free ? 0 : bar }).map(({ p, from, to, i }) => ({ t: from, end: to, p, acc: 1, c: hits[i].c }));
+  }
   const keep = { roots: 0.98, lock: 0.9, groove: 0.85, rootFifth: 0.88, octaves: 0.7, melodic: 0.95, walking: 0.93 }[line];
   return path.map(({ p, h }) => ({ t: h.t, end: h.t + Math.min(h.until - h.t, Math.max(h.d, line === 'groove' ? 0 : h.until - h.t)) * clamp(keep + (mood.legato - 0.92) * 0.6, 0.45, 1), p, acc: (h.acc ?? 1) * (h.role === 'arrive' ? 1.03 : h.role === 'lead' ? 0.93 : 1), c: h.c }));
 }
@@ -287,10 +269,13 @@ function follow(c, ctx) {
 
 // ---- Chords
 
+// How many seconds a note can be held, or for busy parts, until about two bars are up
+const lasts = (I, density) => (I.long ?? Infinity) * [1.5, 1, 0.5][density];
+const secsOf = ({ msPerTick }) => (from, to) => ((to - from) * (msPerTick(from) + msPerTick(to)) * 0.5) / 1000;
+
 function chordal(ctx) {
   const { heard, chords, line, density, I, mood, want, rand, tally } = ctx;
   const { ppq, bar, pulse } = heard;
-  const sustained = !!I.fade;
   // Long chords are taken again at a bar line: a bow, a breath or a listener's ear runs out
   const most = heard.free ? Infinity : line === 'held' ? (density === 2 ? bar : bar * 2) : bar * 4;
   const spans = chords.flatMap((c) => {
@@ -302,21 +287,14 @@ function chordal(ctx) {
   });
   const voiced = voicings(spans, ctx);
   if (line === 'held') {
-    const out = [];
-    let before = new Map();
-    spans.forEach((s, i) => {
-      const now = new Map();
-      for (const p of voiced[i]) {
-        const tied = before.get(p);
-        // A note the next chord shares is held on, not struck again
-        if (sustained && tied && s.end - tied.t <= bar * 2 + EPS && !(density === 2 && s.c === spans[i - 1].c)) { tied.end = s.end; tally.tied = (tally.tied ?? 0) + 1; now.set(p, tied); continue; }
-        const n = { t: s.t, end: s.end, p, acc: 1, c: s.c, k: voiced[i].indexOf(p), of: voiced[i].length };
-        out.push(n);
-        now.set(p, n);
-      }
-      before = spans[i + 1]?.t === s.end ? now : new Map();
+    const all = spans.map((s, i) => ({ from: s.t, to: s.end, notes: voiced[i] }));
+    // Anything that fades has to be struck again. The rest holds what the next chord shares.
+    const kept = holdOver(all, {
+      most: lasts(I, density), secs: secsOf(ctx), bar: heard.free ? 0 : bar,
+      apart: (i) => !I.long || (density === 2 && spans[i].c === spans[i - 1].c),
     });
-    return out;
+    for (const n of kept) for (let i = n.i + 1; i < spans.length && spans[i].t < n.to - EPS; i++) if (spans[i].c !== spans[i - 1].c) tally.tied = (tally.tied ?? 0) + 1;
+    return kept.map(({ p, from, to, i }) => ({ t: from, end: to, p, acc: 1, c: spans[i].c, k: voiced[i].indexOf(p), of: voiced[i].length }));
   }
   const out = [];
   const beatMs = ctx.msPerTick(0) * ppq;
@@ -359,7 +337,7 @@ function voicings(spans, ctx) {
   const { heard, I, density, mood, manner, line, shift, hasBass, others, want, tally } = ctx;
   const lo = I.lo + shift;
   const hi = I.hi + shift;
-  const size = line === 'held' || line === 'arp' ? clamp([2, I.size > 3 ? 4 : 3, 4][density] - (I.size < 4 && density === 2 ? 1 : 0), 2, 4) : clamp(I.size, 2, density ? 4 : 3);
+  const size = I.one && line !== 'arp' ? 1 : line === 'held' || line === 'arp' ? clamp([2, I.size > 3 ? 4 : 3, 4][density] - (I.size < 4 && density === 2 ? 1 : 0), 2, 4) : clamp(I.size, 2, density ? 4 : 3);
   const center = I.center + shift + mood.shift;
   const open = line === 'held' && size > 2 && (mood.open ?? ['cinematic', 'classical', 'ballad'].includes(want.style));
   const rich = density > 0 && line !== 'short' && (manner.rich || (mood.colour ?? []).length > 0);
@@ -404,14 +382,18 @@ function voicings(spans, ctx) {
       }
     };
     take(0, []);
+    // A player with one note looks for what the other new parts haven't got
+    const taken = size === 1 ? others.filter((n) => n.t < s.end - heard.ppq / 4 && n.t + n.d > s.t + heard.ppq / 4).map((n) => n.p) : [];
+    const sung = new Set(taken.map(mod12));
     const judged = all.map((v) => {
       const has = v.map(mod12);
       const n = (p) => has.filter((x) => x === p).length;
       let cost = Math.abs(v.reduce((a, b) => a + b, 0) / size - center) * 0.16;
-      if (third !== undefined && !n(third)) cost += 3;
-      if (seventh !== undefined && !n(seventh)) cost += 1.6;
-      if (third === undefined && c.iv.length > 2 && !n(tones[1])) cost += 2; // what makes it a sus
-      if (!n(c.root)) cost += hasBass ? 0.25 : 1.4;
+      if (size === 1) cost += (sung.has(has[0]) ? 1.2 : 0) + (taken.includes(v[0]) ? 1 : 0) + ([third, seventh].includes(has[0]) ? 0 : 0.5);
+      else if (third !== undefined && !n(third)) cost += 3;
+      if (size > 1 && seventh !== undefined && !n(seventh)) cost += 1.6;
+      if (size > 1 && third === undefined && c.iv.length > 2 && !n(tones[1])) cost += 2; // what makes it a sus
+      if (size > 1 && !n(c.root)) cost += hasBass ? 0.25 : 1.4;
       if (third !== undefined && n(third) > 1) cost += 0.9;
       if (seventh !== undefined && n(seventh) > 1) cost += 1.5;
       for (const p of has) cost += (weight.get(p) ?? 0) * 1.6 + (tones.includes(p) ? 0 : 0.1);
@@ -439,30 +421,6 @@ function rubPc(heard, pc, s) {
     if ([1, 11].includes(mod12(n.p - pc))) x += Math.max(0, Math.min(n.end, s.end, (b + 1) * heard.bar) - Math.max(n.t, s.t, b * heard.bar));
   }
   return x / heard.ppq;
-}
-
-/** What it costs to go from one voicing to the next */
-export function leading(a, b, strict, bassA, bassB) {
-  let cost = 0;
-  const n = Math.min(a.length, b.length);
-  let up = 0;
-  let down = 0;
-  for (let i = 0; i < n; i++) {
-    const d = b[i] - a[i];
-    cost += Math.abs(d) * 0.22 + (Math.abs(d) > 5 ? 0.8 : 0) - (d === 0 ? 0.5 : 0);
-    if (d > 0) up++;
-    if (d < 0) down++;
-    if (b[i] > (a[i + 1] ?? 128) || b[i] < (a[i - 1] ?? -1)) cost += 0.8; // voices crossing over
-  }
-  if (Math.max(up, down) === n && a.join() !== b.join()) cost += 0.6;
-  for (let i = 0; i < n; i++) {
-    if (b[i] === a[i]) continue;
-    for (let j = i + 1; j < n; j++) if ((b[j] - a[j]) * (b[i] - a[i]) > 0 && (a[j] - a[i]) % 12 === (b[j] - b[i]) % 12 && [0, 7].includes((b[j] - b[i]) % 12)) cost += 2 * strict;
-  }
-  // The outside voices are the ones that are heard
-  const [x, y] = [mod12(a.at(-1) - bassA), mod12(b.at(-1) - bassB)];
-  if (x === y && [0, 7].includes(x) && a.at(-1) !== b.at(-1)) cost += 0.8 * strict;
-  return cost;
 }
 
 // ---- Countermelody
@@ -587,11 +545,11 @@ function perform(raw, ctx, opts) {
   });
   notes = tidy(notes.filter((n) => n.t < length), length);
   // One note at a time, where the line is a single voice
-  for (let i = 0; i + 1 < notes.length; i++) if (I.bass || runAt(notes[i].t).line === 'counter') notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
+  for (let i = 0; i + 1 < notes.length; i++) if (I.bass || I.one || runAt(notes[i].t).line === 'counter') notes[i].d = Math.max(10, Math.min(notes[i].d, notes[i + 1].t - notes[i].t));
 
   let curve = [];
   if (opts.fades !== 0) {
-    const made = shapePart(notes, { inst: want.inst, amount: opts.fades ?? 1, ppq, length, msPerTick: ms, rand });
+    const made = shapePart(notes, { inst: want.inst, amount: opts.fades ?? 1, ppq, length, msPerTick: ms, rand, ties: true });
     notes = tidy(made.notes, length);
     curve = made.curve;
   }

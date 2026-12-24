@@ -29,6 +29,8 @@ pub struct Score {
     /// The stretch where parts made on the Create page play, and their channels. They play
     /// whether the rest is fixed or original.
     pub made: Option<(i32, i32, u32)>,
+    /// Of those, the channels whose notes are picked up when play starts part way through them
+    pub held: u32,
     /// Channels whose parts were changed by hand. They play all through, fixed or original.
     pub edited: u32,
     /// Controllers this score moves, and where each rests
@@ -82,6 +84,8 @@ pub struct Player {
     /// Keys Midigen is holding, and keys passed through from the song
     ours: Box<[bool; KEYS]>,
     through: Box<[bool; KEYS]>,
+    /// Loudness of the keys down where play joins the score, or 0. Only used then.
+    joined: Box<[u8; KEYS]>,
     /// Where the next block should start if the song plays on
     expect: Option<f64>,
     bpm: f64,
@@ -94,7 +98,7 @@ fn key(channel: u8, pitch: u8) -> usize {
 
 impl Default for Player {
     fn default() -> Self {
-        Self { score: None, next: 0, ours: Box::new([false; KEYS]), through: Box::new([false; KEYS]), expect: None, bpm: 0.0, repaired: false }
+        Self { score: None, next: 0, ours: Box::new([false; KEYS]), through: Box::new([false; KEYS]), joined: Box::new([0; KEYS]), expect: None, bpm: 0.0, repaired: false }
     }
 }
 
@@ -188,6 +192,30 @@ impl Player {
                     let same = |e: &&Event| e.channel == channel && matches!(e.kind, Kind::Control { number: n, .. } if n == number);
                     if let Some(e) = score.events[..self.next].iter().rev().find(same) {
                         out.push(Event { at: 0, ..*e });
+                    }
+                }
+                if score.held != 0 {
+                    // Strings may have been holding a note for bars, and would be silent until the next
+                    self.joined.fill(0);
+                    for e in score.events[..self.next].iter().filter(|e| score.held & bit(e.channel) != 0) {
+                        match e.kind {
+                            Kind::On { pitch, velocity } => self.joined[key(e.channel, pitch)] = velocity,
+                            Kind::Off { pitch } => self.joined[key(e.channel, pitch)] = 0,
+                            Kind::Control { .. } => {}
+                        }
+                    }
+                    // One that's ending just now isn't worth starting
+                    let soon = score.events[self.next..].iter().take_while(|e| e.at < t + 120);
+                    for e in soon.filter(|e| score.held & bit(e.channel) != 0) {
+                        if let Kind::Off { pitch } = e.kind {
+                            self.joined[key(e.channel, pitch)] = 0;
+                        }
+                    }
+                    for k in 0..KEYS {
+                        if self.joined[k] > 0 && !self.ours[k] {
+                            self.ours[k] = true;
+                            out.push(Event { at: 0, channel: (k / 128 + 1) as u8, kind: Kind::On { pitch: (k % 128) as u8, velocity: self.joined[k] } });
+                        }
                     }
                 }
             }
@@ -311,6 +339,21 @@ mod tests {
         r.run(Some(0.5), 1, true, &[]);
         assert_eq!(r.out[0].1.kind, Kind::Control { number: 64, value: 127 });
         r.run(None, 1, true, &[]);
+        r.silent();
+    }
+
+    #[test]
+    fn a_note_held_for_bars_is_picked_up_part_way() {
+        let events = || [note(1, 60, 0, 1920), note(1, 64, 0, 1000), note(2, 40, 0, 1920)].concat();
+        let mut s = Score { events: events(), made: Some((0, 1920, 3)), held: 1, controls: vec![(1, 64, 0)], ..Default::default() };
+        s.events.sort_by_key(|e| (e.at, Score::rank(&e.kind)));
+        let mut r = Rig::new();
+        r.p.load(Arc::new(s), &mut vec![]);
+        r.run(Some(1.0), 60, false, &[]);
+        let ons: Vec<_> = r.out.iter().filter_map(|(t, e)| matches!(e.kind, Kind::On { .. }).then_some((*t, e.channel, e.kind))).collect();
+        // Not the one about to end, nor the one on a sound that would have died away
+        assert_eq!(ons, [(0, 1, Kind::On { pitch: 60, velocity: 80 })]);
+        r.run(None, 1, false, &[]);
         r.silent();
     }
 

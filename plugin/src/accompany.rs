@@ -115,7 +115,7 @@ pub struct Written {
 }
 
 fn is_bass(inst: &str) -> bool {
-    ["bass", "synthbass"].contains(&inst)
+    ["bass", "synthbass", "basses", "tuba"].contains(&inst)
 }
 
 fn bar(song: &Song) -> i32 {

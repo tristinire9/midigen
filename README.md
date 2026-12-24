@@ -25,6 +25,8 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 - Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.
 - **Playing** sets how the whole band plays: simple chords, arpeggios, light or fancy finger work, tinkles, or building tension. Each instrument does it in its own way, and players with the same finger work take turns. Change one part on its own under Parts, where **More** has how busy it is.
+- **Parts** has a full orchestra, each its own instrument to add or delete: solo violin, viola and cello, 1st and 2nd violins, violas, cellos, double basses, flute, oboe, clarinet, bassoon, French horns, trumpet, trombones, tuba, harp and choir. Those that play one note at a time share each chord out, high to low, so they don't all play the same thing. **Start over from** (**Start over** in the plug-in) has an **Orchestra** sketch.
+- Strings, winds, brass, synths and organ look ahead. A note the next chords share is held on, and only the notes that change are played. It's taken again when a player would run out of bow or breath, at a chord change if there is one. Set **More › Busyness** to Busy to have them play every chord afresh.
 - **Export** saves one MIDI file with a track per part, or a file each. The sustain pedal goes out on CC 64 unless you pick another number there.
 
 ## Accompany

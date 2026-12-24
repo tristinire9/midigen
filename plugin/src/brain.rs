@@ -404,7 +404,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             made_for = (s.rev, bpm, from);
         }
         if fresh {
-            let mut all = Score { events: fixed.events.clone(), heard: fixed.heard.clone(), channels: fixed.channels, controls: fixed.controls.clone(), edited: fixed.edited, made: None };
+            let mut all = Score { events: fixed.events.clone(), heard: fixed.heard.clone(), channels: fixed.channels, controls: fixed.controls.clone(), edited: fixed.edited, made: None, held: 0 };
             if let Some(m) = made.as_ref().filter(|_| s.plays) {
                 create::add(&mut all, m, made_for.2);
             }

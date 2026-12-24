@@ -3,21 +3,42 @@
 
 // fade: which of feel.js's FADES it follows, for sounds that can swell while held.
 // solo: usually one note at a time. slow: too soft an attack for quick notes.
+// one: a single line, so players share a chord between them. tune: at home with a melody.
+// long: seconds a note can be held before it has to be taken again, for sounds that don't die away.
+// family: where it's listed.
 // gm: General MIDI program, 0-based. size: most notes in a chord. vel: usual velocity.
 export const INSTRUMENTS = {
   piano: { name: 'Piano', gm: 0, sound: 'keys', center: 64, lo: 48, hi: 84, size: 4, vel: 74, left: 43, pedal: true, style: 'ballad' },
   epiano: { name: 'Electric piano', gm: 4, sound: 'ep', center: 62, lo: 48, hi: 82, size: 4, vel: 70, left: 43, pedal: true, style: 'comp' },
-  organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, fade: 'organ', style: 'hold' },
+  organ: { name: 'Organ', gm: 16, sound: 'organ', center: 62, lo: 48, hi: 80, size: 4, vel: 78, pedal: false, fade: 'organ', long: 30, style: 'hold' },
   guitar: { name: 'Guitar', gm: 25, sound: 'pluck', center: 57, lo: 40, hi: 79, size: 5, vel: 76, pedal: false, style: 'strum' },
-  strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, fade: 'strings', style: 'hold' },
-  brass: { name: 'Brass', gm: 61, sound: 'brass', center: 60, lo: 46, hi: 79, size: 3, vel: 80, pedal: false, fade: 'brass', solo: true, style: 'hold' },
-  wind: { name: 'Flute, sax and other winds', gm: 73, sound: 'wind', center: 72, lo: 58, hi: 91, size: 3, vel: 72, pedal: false, fade: 'wind', solo: true, style: 'melody' },
-  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, fade: 'pad', slow: true, style: 'hold' },
+  strings: { name: 'Strings', gm: 48, sound: 'strings', center: 62, lo: 45, hi: 86, size: 4, vel: 66, pedal: false, fade: 'strings', long: 14, style: 'hold' },
+  brass: { name: 'Brass', gm: 61, sound: 'brass', center: 60, lo: 46, hi: 79, size: 3, vel: 80, pedal: false, fade: 'brass', solo: true, long: 8, style: 'hold' },
+  wind: { name: 'Flute, sax and other winds', gm: 73, sound: 'wind', center: 72, lo: 58, hi: 91, size: 3, vel: 72, pedal: false, fade: 'wind', solo: true, tune: true, long: 12, style: 'melody' },
+  pad: { name: 'Synth pad', gm: 89, sound: 'pad', center: 62, lo: 45, hi: 84, size: 4, vel: 62, pedal: false, fade: 'pad', slow: true, long: 24, style: 'hold' },
   pluck: { name: 'Synth pluck', gm: 84, sound: 'synth', center: 69, lo: 52, hi: 91, size: 4, vel: 74, pedal: false, style: 'arpUp' },
-  lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, solo: true, style: 'melody' },
+  lead: { name: 'Synth lead', gm: 81, sound: 'lead', center: 74, lo: 60, hi: 91, size: 3, vel: 82, pedal: false, solo: true, tune: true, long: 24, style: 'melody' },
   bass: { name: 'Bass', gm: 33, sound: 'bass', center: 38, lo: 28, hi: 52, size: 1, vel: 86, pedal: false, bass: true, style: 'follow' },
-  synthbass: { name: 'Synth bass', gm: 38, sound: 'sbass', center: 36, lo: 28, hi: 50, size: 1, vel: 90, pedal: false, bass: true, style: 'octaves' },
+  synthbass: { name: 'Synth bass', gm: 38, sound: 'sbass', center: 36, lo: 28, hi: 50, size: 1, vel: 90, pedal: false, bass: true, long: 24, style: 'octaves' },
   drums: { name: 'Drums', gm: 0, sound: 'drums', center: 0, lo: 0, hi: 127, size: 1, vel: 88, pedal: false, drums: true, style: 'kit' },
+  violin: { name: 'Solo violin', gm: 40, sound: 'strings', center: 77, lo: 55, hi: 98, size: 1, vel: 76, pedal: false, fade: 'strings', solo: true, tune: true, one: true, long: 8, family: 'Orchestra', style: 'melody' },
+  violins: { name: '1st violins', gm: 48, sound: 'strings', center: 74, lo: 55, hi: 93, size: 1, vel: 68, pedal: false, fade: 'strings', solo: true, one: true, long: 14, family: 'Orchestra', style: 'hold' },
+  violins2: { name: '2nd violins', gm: 48, sound: 'strings', center: 67, lo: 55, hi: 86, size: 1, vel: 64, pedal: false, fade: 'strings', solo: true, one: true, long: 14, family: 'Orchestra', style: 'hold' },
+  viola: { name: 'Solo viola', gm: 41, sound: 'strings', center: 62, lo: 48, hi: 83, size: 1, vel: 74, pedal: false, fade: 'strings', solo: true, tune: true, one: true, long: 8, family: 'Orchestra', style: 'hold' },
+  violas: { name: 'Violas', gm: 48, sound: 'strings', center: 60, lo: 48, hi: 79, size: 1, vel: 64, pedal: false, fade: 'strings', solo: true, one: true, long: 14, family: 'Orchestra', style: 'hold' },
+  cello: { name: 'Solo cello', gm: 42, sound: 'strings', center: 54, lo: 36, hi: 76, size: 1, vel: 76, pedal: false, fade: 'strings', solo: true, tune: true, one: true, long: 8, family: 'Orchestra', style: 'hold' },
+  cellos: { name: 'Cellos', gm: 48, sound: 'strings', center: 50, lo: 36, hi: 69, size: 1, vel: 68, pedal: false, fade: 'strings', solo: true, one: true, long: 14, family: 'Orchestra', style: 'hold' },
+  basses: { name: 'Double basses', gm: 43, sound: 'strings', center: 36, lo: 28, hi: 52, size: 1, vel: 72, pedal: false, fade: 'strings', bass: true, one: true, long: 14, family: 'Orchestra', style: 'roots' },
+  flute: { name: 'Flute', gm: 73, sound: 'wind', center: 79, lo: 60, hi: 93, size: 1, vel: 72, pedal: false, fade: 'wind', solo: true, tune: true, one: true, long: 12, family: 'Orchestra', style: 'melody' },
+  oboe: { name: 'Oboe', gm: 68, sound: 'wind', center: 72, lo: 58, hi: 88, size: 1, vel: 72, pedal: false, fade: 'wind', solo: true, tune: true, one: true, long: 12, family: 'Orchestra', style: 'hold' },
+  clarinet: { name: 'Clarinet', gm: 71, sound: 'wind', center: 67, lo: 50, hi: 86, size: 1, vel: 70, pedal: false, fade: 'wind', solo: true, tune: true, one: true, long: 12, family: 'Orchestra', style: 'hold' },
+  bassoon: { name: 'Bassoon', gm: 70, sound: 'wind', center: 50, lo: 34, hi: 69, size: 1, vel: 72, pedal: false, fade: 'wind', solo: true, one: true, long: 12, family: 'Orchestra', style: 'hold' },
+  horns: { name: 'French horns', gm: 60, sound: 'brass', center: 57, lo: 41, hi: 74, size: 1, vel: 72, pedal: false, fade: 'brass', solo: true, one: true, long: 8, family: 'Orchestra', style: 'hold' },
+  trumpet: { name: 'Trumpet', gm: 56, sound: 'brass', center: 69, lo: 54, hi: 82, size: 1, vel: 78, pedal: false, fade: 'brass', solo: true, one: true, long: 8, family: 'Orchestra', style: 'hold' },
+  trombones: { name: 'Trombones', gm: 57, sound: 'brass', center: 52, lo: 40, hi: 69, size: 1, vel: 76, pedal: false, fade: 'brass', solo: true, one: true, long: 8, family: 'Orchestra', style: 'hold' },
+  tuba: { name: 'Tuba', gm: 58, sound: 'brass', center: 36, lo: 28, hi: 53, size: 1, vel: 76, pedal: false, fade: 'brass', bass: true, one: true, long: 8, family: 'Orchestra', style: 'roots' },
+  harp: { name: 'Harp', gm: 46, sound: 'pluck', center: 62, lo: 36, hi: 96, size: 4, vel: 70, pedal: false, family: 'Orchestra', style: 'arpUpDown' },
+  choir: { name: 'Choir', gm: 52, sound: 'pad', center: 62, lo: 43, hi: 81, size: 4, vel: 64, pedal: false, fade: 'pad', long: 12, family: 'Orchestra', style: 'hold' },
 };
 
 export const STYLES = {
@@ -46,8 +67,14 @@ export const STYLES = {
 };
 const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'melody'];
 const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build'];
+// What makes sense with one note at a time, and what to call it
+const LINE = ['hold', 'pulse', 'short', 'comp', 'arpUp', 'arpUpDown', 'light', 'fancy', 'tinkle', 'build', 'melody'];
+const LINE_NAMES = { hold: 'Long notes', pulse: 'Repeated notes on the beat', comp: 'Rhythm of the beat' };
+/** Ways of playing where players with one note each share the chord out */
+export const SHARED = ['hold', 'pulse', 'short', 'comp'];
 const DRUMMING = ['kit', 'light', 'fancy', 'build'];
-export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? DRUMMING : INSTRUMENTS[inst].bass ? BASS : CHORDAL);
+export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? DRUMMING : INSTRUMENTS[inst].bass ? BASS : INSTRUMENTS[inst].one ? LINE : CHORDAL);
+export const styleName = (inst, style) => (INSTRUMENTS[inst].one && LINE_NAMES[style]) || STYLES[style];
 
 // One way of playing for the whole band, and what it means for each kind of player
 export const PLAYING = {
@@ -155,6 +182,8 @@ export const STARTERS = {
     parts: [part('piano', 'comp', 2), part('synthbass', 'follow'), part('pluck', 'arpUp', 2, 80), part('drums', 'kit')] },
   cinema: { name: 'Film score', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
     parts: [part('strings', 'hold'), part('piano', 'arpUpDown', 2, 85), part('synthbass', 'roots', 1, 90)] },
+  orchestra: { name: 'Orchestra', bpm: 76, mood: 'romantic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C/E | Dm | Gm | A7 | Dm',
+    parts: [part('violins', 'hold'), part('violins2', 'hold'), part('violas', 'hold'), part('cellos', 'hold'), part('basses', 'roots'), part('horns', 'hold', 1, 80), part('violin', 'melody'), part('harp', 'arpUpDown', 1, 75)] },
   bossa: { name: 'Bossa trio', bpm: 132, mood: 'chill', groove: 'straight', beat: 'bossa', text: 'Dm7 | G7 | Cmaj7 | A7b13 | Dm7 | G7 | Cmaj7 | Cmaj7',
     parts: [part('guitar', 'comp'), part('bass', 'rootFifth'), part('drums', 'kit', 1, 70)] },
   waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',

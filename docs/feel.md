@@ -100,3 +100,12 @@ When a part doesn't follow the song's tempo, `src/tempo.js` listens for its own.
 | 450 runs of random notes | No tempo made up |
 
 It goes by the first 90 seconds. The time signature is only told as three or four in a bar, so six-eight is often heard as one of those. Concert piano mostly gets no answer, because its tempo bends too far.
+
+## Holding on across chords
+
+`holdOver` in `src/voicing.js` decides which notes carry on when the chord changes, for sounds that don't die away. All of this is *judgement*, except where it uses the measured fades above.
+
+- A note in both chords is held. It's only taken again once it has lasted as long as its player can keep it up: 8 seconds for a solo string or brass, 12 for winds and choir, 14 for a string section, 24 for synths and 30 for organ. Sparse parts hold half as long again.
+- Where to take it again is chosen by looking at everything still to come: on a chord change if there is one, otherwise a bar line, never just before the note ends anyway, and not where the others in the part start again too.
+- A part has one fade controller for all its notes, so the dip between chords shrinks with the share of notes that change. A note joining held ones is struck a little softer.
+- Notes that change overlap a little: 30 ms for bowed and blown sounds, 140 ms for pads, 20 ms for organ.

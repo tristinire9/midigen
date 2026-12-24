@@ -111,6 +111,7 @@ export function makePlayer(source) {
   let timer = 0;
   let cur = 0; // where scheduling has got to, in ticks
   let when = 0; // and at what moment that will sound
+  let joining = false; // starting part way, perhaps through a long note
   const rate = () => (source().song.bpm * 480) / 60; // ticks a second
 
   function run() {
@@ -124,12 +125,14 @@ export function makePlayer(source) {
       for (const p of parts) {
         if (p.mute) continue;
         for (const n of p.heard) {
-          if (n.t < cur || n.t >= to) continue;
-          const at = when + (n.t - cur) / tps;
+          if (n.t >= to || (n.t < cur && !(joining && SOUNDS[p.sound]?.s > 0.5 && n.t + n.d > cur + tps * 0.1))) continue;
+          const at = when + Math.max(0, n.t - cur) / tps;
           if (p.drums) drum(bus, n, at);
-          else tone(bus, p.sound, n, at, n.d / tps, { curve: p.curve, tps });
+          // One already sounding is picked up from here
+          else tone(bus, p.sound, n.t < cur ? { ...n, t: cur, d: n.t + n.d - cur } : n, at, Math.min(n.d, n.t + n.d - cur) / tps, { curve: p.curve, tps });
         }
       }
+      joining = false;
       when += (to - cur) / tps;
       cur = to >= length ? 0 : to;
     }
@@ -158,6 +161,7 @@ export function makePlayer(source) {
       bus.connect(comp);
       bus.connect(verb).connect(wet).connect(comp);
       comp.connect(ctx.destination);
+      joining = true;
       when = ctx.currentTime + 0.06;
       timer = setInterval(run, 30);
       run();

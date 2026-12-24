@@ -1,18 +1,19 @@
 // The page: keeps the song, draws it, and turns every change into new music.
 import { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
-import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
+import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
 import { generate, starterSong, newPart, setStyle, songKey, barOf, unitOf } from './engine.js';
 import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
 import { zip } from './zip.js';
 import { pedalNote } from './create.js';
 import { makePlayer } from './audio.js';
-import { $, esc, options, named, within, on, html, fileName, save } from './ui.js';
+import { $, esc, options, named, players, within, on, html, fileName, save } from './ui.js';
 import { fixPage } from './fixpage.js';
 import { bandPage } from './bandpage.js';
 
 const STORE = 'midigen-song';
+const MOST_PARTS = 15; // a channel each, with drums on 10
 
 let song = starterSong('lateNight');
 let result;
@@ -202,9 +203,10 @@ function drawParts() {
     const more = opened.has(p.id);
     return `<div class="part${p.mute ? ' off' : ''}">
       <div class="row"><b style="background:${colourOf(i)}"></b>
-        ${sel('inst', Object.entries(INSTRUMENTS).map(([k, v]) => [k, v.name]), 'Instrument')}
-        ${sel('style', stylesFor(p.inst).map((k) => [k, STYLES[k]]), 'Playing style')}
+        <select ${id('inst')} aria-label="Instrument">${players(INSTRUMENTS).replace(`value="${p.inst}"`, '$& selected')}</select>
+        ${sel('style', stylesFor(p.inst).map((k) => [k, styleName(p.inst, k)]), 'Playing style')}
         <button type="button" ${id('mute')} aria-pressed="${p.mute}">Mute</button>
+        <button type="button" ${id('remove')} aria-label="Delete ${esc(I.name)}"${song.parts.length === 1 ? ' disabled title="A song needs at least one part"' : ''}>Delete</button>
         <button type="button" class="quiet" ${id('more')} aria-expanded="${more}" aria-label="More for ${esc(I.name)}">${more ? 'Less' : 'More'}</button>
       </div>${more ? `<div class="more">
         <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
@@ -212,10 +214,9 @@ function drawParts() {
         <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
         ${I.drums ? '<span></span>' : `<label class="check"><input type="checkbox" ${id('pedal')}${p.pedal ? ' checked' : ''}> Sustain pedal</label>`}
         <button type="button" ${id('save')}>Export this part</button>
-        <button type="button" ${id('remove')}${song.parts.length === 1 ? ' disabled' : ''}>Remove</button>
       </div>` : ''}</div>`;
   }).join(''));
-  $('add').disabled = song.parts.length >= 12;
+  $('add').disabled = song.parts.length >= MOST_PARTS;
   if (/^p\d/.test(focus)) $(focus)?.focus({ preventScroll: true });
 }
 
@@ -227,7 +228,7 @@ $('playing').innerHTML = `<option value="" disabled>A mix, set in Parts</option>
 $('groove').innerHTML = named(GROOVES);
 $('beat').innerHTML = options(Object.entries(BEATS).map(([k, v]) => [k, `${v.name}, ${v.meter.join('/')}`]));
 $('ccPick').innerHTML = `<option value="">Other</option>${options(PEDAL_INPUTS.map((p) => [p.cc, `${p.cc}: ${p.name}`]))}`;
-$('add').innerHTML = `<option value="">Add a part</option>${named(INSTRUMENTS)}`;
+$('add').innerHTML = `<option value="">Add a part</option>${players(INSTRUMENTS)}`;
 $('key').innerHTML = options([['auto', 'Work it out'], ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, t) => [`${t}:${mode}`, keyName({ tonic: t, mode })]))]);
 
 // Whole numbers in range; anything half-typed is ignored until it makes sense
