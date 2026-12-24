@@ -130,3 +130,19 @@ test('the bass never sits a semitone under a note of the chord', () => {
     }
   }
 });
+
+test('parts holding the same chord make room for each other', () => {
+  const texts = ['Cmaj7', 'Dm9', 'Fmaj9', 'Am9', 'G13', 'Cadd9'];
+  const insts = ['piano', 'epiano', 'guitar', 'strings', 'pad', 'organ', 'violin', 'cello'];
+  let [rubs, pairs] = [0, 0];
+  for (const a of insts) for (const b of insts) if (a !== b) {
+    const s = { ...song([newPart(a, 1, { style: 'hold', pedal: false }), newPart('bass', 2), newPart(b, 3, { style: 'hold', pedal: false })]), chords: texts.map((n) => ({ n, len: 4, nudge: 0 })) };
+    const [x, , y] = generate(s).parts.map((p) => p.notes);
+    assert.ok(y.length >= 1, `${b} still plays`);
+    for (const m of x) for (const n of y) if (Math.min(m.t + m.d, n.t + n.d) - Math.max(m.t, n.t) > 480) {
+      pairs++;
+      if ([1, 13].includes(Math.abs(m.p - n.p))) rubs++;
+    }
+  }
+  assert.ok(rubs < pairs * 0.01, `${rubs} of ${pairs}`);
+});

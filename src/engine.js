@@ -266,6 +266,8 @@ export function generate(song) {
   const quickest = 15000 / song.bpm < 85 ? 0.5 : 0.25; // sixteenths, while hands can keep up
   const ctx = { rise, myTurn, ask, chordAt, quickest, human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, sixteenths, total, length, ms, tick, chords, warp, stretches, stretchAt };
   ctx.shares = share(ctx);
+  // What each chord has in it so far, for the next part to fit around
+  ctx.sounding = chords.map((c, i) => song.parts.filter((p) => !p.mute).map((p) => ctx.shares[i].get(p.id)).filter((n) => n !== undefined));
   const parts = song.parts.map((p) => makePart(p, ctx));
   // Drums live on channel 10; everyone else gets the next free channel
   let ch = 0;
@@ -322,6 +324,28 @@ function share({ song, chords, mood, ask }) {
   return out;
 }
 
+/**
+ * Fits a part's chord around what other parts already hold. A note a semitone from one of theirs, there or
+ * an octave up, is left to whoever else has it, or moved an octave if nobody does.
+ */
+function makeRoom(notes, others, chord, part, { song }) {
+  if (!others.length) return notes;
+  const bassed = song.parts.some((p) => INSTRUMENTS[p.inst].bass && !p.mute && p.id !== part.id);
+  const rubs = (n) => others.some((m) => [1, 13].includes(Math.abs(n - m)));
+  const { lo, hi } = INSTRUMENTS[part.inst];
+  const shift = part.octave * 12;
+  const out = [...notes];
+  for (const n of notes) {
+    if (!rubs(n)) continue;
+    const at = out.indexOf(n);
+    const covered = others.some((m) => mod12(m - n) === 0) || (bassed && mod12(n) === mod12(chord.bass));
+    const moved = [n - 12, n + 12].find((q) => q >= lo + shift && q <= hi + shift && !rubs(q) && !out.some((m) => Math.abs(m - q) < 2));
+    if (covered && out.length > 2) out.splice(at, 1);
+    else if (moved !== undefined) out[at] = moved;
+  }
+  return out.sort((a, b) => a - b);
+}
+
 function makePart(part, ctx) {
   const { song, groove, ms, tick, chords, length, pulse, bar, ask, chordAt, mood } = ctx;
   const I = INSTRUMENTS[part.inst];
@@ -353,9 +377,11 @@ function makePart(part, ctx) {
       const notes = voice(c.chord, prev, {
         size: I.one ? 3 : I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && !I.one && c.chord.iv.length > 2, rootless: false,
       });
-      prev = notes;
-      if (holds) return hold(notes.map((n) => n + shift));
-      chordPart(how, c, notes.map((n) => n + shift), I, shift, here, emit, rand, line);
+      prev = notes; // the hand leads on from the whole chord, whatever it leaves to others
+      const kept = makeRoom(notes.map((n) => n + shift), ctx.sounding[i], c.chord, part, ctx).map((n) => n - shift);
+      if (!part.mute) ctx.sounding[i].push(...kept.map((n) => n + shift));
+      if (holds) return hold(kept.map((n) => n + shift));
+      chordPart(how, c, kept.map((n) => n + shift), I, shift, here, emit, rand, line);
     });
     sustain(held, I, ctx, emit, rand, raw);
   }
