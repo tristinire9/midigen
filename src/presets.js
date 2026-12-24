@@ -57,6 +57,7 @@ export const STYLES = {
   fancy: 'Fancy finger work',
   tinkle: 'Tinkles, high and soft',
   build: 'Building tension',
+  cinematic: 'Cinematic',
   melody: 'Melody line',
   follow: 'Follow the beat',
   roots: 'Long root notes',
@@ -65,13 +66,13 @@ export const STYLES = {
   walking: 'Walking line',
   kit: 'Follow the beat',
 };
-const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'melody'];
-const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build'];
+const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'cinematic', 'melody'];
+const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build', 'cinematic'];
 // What makes sense with one note at a time, and what to call it
-const LINE = ['hold', 'pulse', 'short', 'comp', 'arpUp', 'arpUpDown', 'light', 'fancy', 'tinkle', 'build', 'melody'];
+const LINE = ['hold', 'pulse', 'short', 'comp', 'arpUp', 'arpUpDown', 'light', 'fancy', 'tinkle', 'build', 'cinematic', 'melody'];
 const LINE_NAMES = { hold: 'Long notes', pulse: 'Repeated notes on the beat', comp: 'Rhythm of the beat' };
 /** Ways of playing where players with one note each share the chord out */
-export const SHARED = ['hold', 'pulse', 'short', 'comp'];
+export const SHARED = ['hold', 'pulse', 'short', 'comp', 'drive'];
 const DRUMMING = ['kit', 'light', 'fancy', 'build'];
 export const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? DRUMMING : INSTRUMENTS[inst].bass ? BASS : INSTRUMENTS[inst].one ? LINE : CHORDAL);
 export const styleName = (inst, style) => (INSTRUMENTS[inst].one && LINE_NAMES[style]) || STYLES[style];
@@ -85,6 +86,7 @@ export const PLAYING = {
   fancy: { name: 'Fancy finger work', chords: 'fancy', bass: 'fancy', drums: 'fancy' },
   tinkle: { name: 'Tinkles', chords: 'tinkle', bass: 'roots', drums: 'light' },
   build: { name: 'Building tension', chords: 'build', bass: 'build', drums: 'build' },
+  cinema: { name: 'Cinematic', chords: 'cinematic', bass: 'cinematic', drums: 'kit' },
 };
 export const styleIn = (playing, inst) => {
   const I = INSTRUMENTS[inst];
@@ -172,7 +174,7 @@ export const PEDAL_INPUTS = [
 ];
 
 const part = (inst, style, density = 1, level = 100, extra = {}) => ({ inst, style, density, level, ...extra });
-// Also the styles a chord can be given: see playedIn
+// Also among the things chords can be given to play: see WHOLE and playedIn
 export const STARTERS = {
   lateNight: { name: 'Late-night piano', bpm: 72, mood: 'romantic', groove: 'laidBack', beat: 'ballad', text: 'Dm9 | G13 | Cmaj9 | Am7 | Dm9 | G7b9 | Cmaj7 | C6',
     parts: [part('piano', 'ballad'), part('bass', 'roots'), part('pad', 'hold', 1, 75)] },
@@ -188,6 +190,24 @@ export const STARTERS = {
     parts: [part('guitar', 'comp'), part('bass', 'rootFifth'), part('drums', 'kit', 1, 70)] },
   waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',
     parts: [part('piano', 'stride'), part('lead', 'melody', 0, 80)] },
+};
+
+/** What everyone can be told to play for a few chords: one way of playing, or what a sketch's band plays */
+export const WHOLE = { ...PLAYING, ...Object.fromEntries(Object.entries(STARTERS).filter(([id]) => !PLAYING[id]).map(([id, s]) => [id, { name: `Like ${s.name}` }])) };
+
+// How it's played, whatever it is. db: louder or softer. short: share of its length a note keeps, and `most`
+// ms at that. smooth: every note lasts until the next. range: how far accents stand out. arc: decibels at
+// the start, middle and end of the chords it's given to, taken together.
+export const HOWS = {
+  softShort: { name: 'Soft and short', db: -5, short: 0.45, most: 260 },
+  softLong: { name: 'Soft and smooth', db: -5, smooth: true, range: 0.7 },
+  gentle: { name: 'Light and bouncy', db: -2, short: 0.6, most: 320, range: 1.35 },
+  warm: { name: 'Warm and full', db: 1, smooth: true },
+  intenseShort: { name: 'Intense and short', db: 4, short: 0.45, most: 220, range: 1.5 },
+  intenseLong: { name: 'Intense and sustained', db: 4, smooth: true, range: 1.2 },
+  sweeping: { name: 'Long and sweeping', smooth: true, arc: [-4, 4, -3] },
+  growing: { name: 'Growing louder', arc: [-6, -1, 4] },
+  fading: { name: 'Dying away', arc: [0, -4, -9] },
 };
 
 /**

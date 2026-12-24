@@ -1,6 +1,6 @@
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-import { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } from './theory.js';
+import { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass, asksOf } from './theory.js';
 import { MOODS } from './presets.js';
 import { songKey, barOf, rng } from './engine.js';
 
@@ -130,7 +130,6 @@ export function suggest(song, picked, take = 0) {
     const text = line.map((w) => w.n).join();
     if (!ideas.has(text)) ideas.set(text, line);
   }
-  const { style } = chords[last] ?? {};
-  const fresh = [...ideas.values()].at(-1).map((w) => ({ n: w.n, len, nudge: 0, ...(style ? { style } : {}) }));
+  const fresh = [...ideas.values()].at(-1).map((w) => ({ n: w.n, len, nudge: 0, ...asksOf(chords[last] ?? {}) }));
   return { chords: [...chords.slice(0, from), ...fresh, ...chords.slice(from)], from, count };
 }

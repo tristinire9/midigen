@@ -6,8 +6,19 @@ use crate::player::{Event, Kind, Score, bit};
 use crate::song::fresh;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What one part is asked for on a chord. Empty is the same as everyone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ask {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub plays: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub how: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chord {
     pub n: String,
     /// In quarter notes
@@ -15,9 +26,15 @@ pub struct Chord {
     /// Early (below 0) or late, in quarter notes
     #[serde(default)]
     pub nudge: f64,
-    /// A ready sketch whose way of playing it has, or empty for the song's own
+    /// What everyone plays on it, or empty for what each part usually does
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
+    /// How everyone plays it, or empty to suit the mood
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub how: String,
+    /// The same for single parts, by their ids
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<u32, Ask>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +68,31 @@ pub struct Player {
     /// 1 to 16, or 0 for the usual one
     #[serde(default)]
     pub channel: u8,
+}
+
+impl Chord {
+    /// What's asked of a part, or of everyone
+    pub fn asks(&self, part: Option<u32>, how: bool) -> &str {
+        let (plays, manner) = match part {
+            None => (&self.style, &self.how),
+            Some(id) => match self.parts.get(&id) {
+                Some(a) => (&a.plays, &a.how),
+                None => return "",
+            },
+        };
+        if how { manner } else { plays }
+    }
+    /// What's asked of everyone takes over from what single parts were asked
+    pub fn ask(&mut self, part: Option<u32>, how: bool, want: &str) {
+        let set = |a: &mut Ask, to: &str| *(if how { &mut a.how } else { &mut a.plays }) = to.into();
+        if let Some(id) = part {
+            set(self.parts.entry(id).or_default(), want);
+        } else {
+            *(if how { &mut self.how } else { &mut self.style }) = want.into();
+            self.parts.values_mut().for_each(|a| set(a, ""));
+        }
+        self.parts.retain(|_, a| *a != Ask::default());
+    }
 }
 
 /// A sketch fitted to music that's already there
@@ -147,6 +189,9 @@ pub struct Choices {
     pub beats: Vec<Beat>,
     pub instruments: Vec<Playable>,
     pub starters: Vec<Named>,
+    /// What everyone can play on a chord, and how anyone can
+    pub whole: Vec<Named>,
+    pub hows: Vec<Named>,
     pub keys: Vec<Named>,
     pub pedals: Vec<Named>,
     pub fades: Vec<Named>,
@@ -296,6 +341,7 @@ mod tests {
             assert_eq!((&r.chords[..r.from], &r.chords[r.from + r.count..]), t.chords.split_at(r.from));
             t.chords = r.chords;
             t.chords[0].style = "lofi".into();
+            t.chords[1].ask(Some(t.parts[0].id), true, "softShort");
             assert!(e.make(&t, 100.0, 1, &[]).unwrap().parts.iter().all(|p| !p.notes.is_empty()));
             assert!(!e.save_made(&t, 100.0, 1, None, &[]).unwrap().is_empty());
         }

@@ -170,7 +170,10 @@ export function parseProgression(text, barLen, unit = 1) {
   return { chords, bad };
 }
 
-/** Carries over what typing can't say, timing and style, from the chords as they were before. */
+/** What a chord asks the players for, if anything: what to play, how, and the same for single parts. */
+export const asksOf = ({ style, how, parts }) => ({ ...(style ? { style } : {}), ...(how ? { how } : {}), ...(parts && Object.keys(parts).length ? { parts } : {}) });
+
+/** Carries over what typing can't say, its timing and what it's asked to play, from the chords as they were before. */
 export function carryOver(chords, was) {
   const same = (a, b) => a && b && a.n === b.n;
   let head = 0;
@@ -181,7 +184,7 @@ export function carryOver(chords, was) {
   const level = chords.length === was.length;
   return chords.map((c, i) => {
     const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
-    return old ? { ...c, nudge: old.nudge, ...(old.style ? { style: old.style } : {}) } : c;
+    return old ? { ...c, nudge: old.nudge, ...asksOf(old) } : c;
   });
 }
 

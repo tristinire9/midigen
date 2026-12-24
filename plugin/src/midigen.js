@@ -172,7 +172,10 @@ function parseProgression(text, barLen, unit = 1) {
   return { chords, bad };
 }
 
-/** Carries over what typing can't say, timing and style, from the chords as they were before. */
+/** What a chord asks the players for, if anything: what to play, how, and the same for single parts. */
+const asksOf = ({ style, how, parts }) => ({ ...(style ? { style } : {}), ...(how ? { how } : {}), ...(parts && Object.keys(parts).length ? { parts } : {}) });
+
+/** Carries over what typing can't say, its timing and what it's asked to play, from the chords as they were before. */
 function carryOver(chords, was) {
   const same = (a, b) => a && b && a.n === b.n;
   let head = 0;
@@ -183,7 +186,7 @@ function carryOver(chords, was) {
   const level = chords.length === was.length;
   return chords.map((c, i) => {
     const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
-    return old ? { ...c, nudge: old.nudge, ...(old.style ? { style: old.style } : {}) } : c;
+    return old ? { ...c, nudge: old.nudge, ...asksOf(old) } : c;
   });
 }
 
@@ -293,7 +296,7 @@ function near(pc, target, lo = 0, hi = 127) {
   return n;
 }
 
-return { mod12, noteName, parseChord, overBass, bassNames, shareBar, rebar, parseProgression, carryOver, chordsBefore, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
+return { mod12, noteName, parseChord, overBass, bassNames, shareBar, rebar, parseProgression, asksOf, carryOver, chordsBefore, progressionText, scaleOf, usesFlats, keyName, detectKey, diatonic, voice, near };
 })();
 const presetsModule = (() => {
 // What each instrument, mood, groove and beat means to the engine.
@@ -355,6 +358,7 @@ const STYLES = {
   fancy: 'Fancy finger work',
   tinkle: 'Tinkles, high and soft',
   build: 'Building tension',
+  cinematic: 'Cinematic',
   melody: 'Melody line',
   follow: 'Follow the beat',
   roots: 'Long root notes',
@@ -363,13 +367,13 @@ const STYLES = {
   walking: 'Walking line',
   kit: 'Follow the beat',
 };
-const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'melody'];
-const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build'];
+const CHORDAL = ['hold', 'pulse', 'short', 'comp', 'ballad', 'stride', 'strum', 'arpUp', 'arpUpDown', 'arpRandom', 'alberti', 'light', 'fancy', 'tinkle', 'build', 'cinematic', 'melody'];
+const BASS = ['follow', 'roots', 'rootFifth', 'octaves', 'walking', 'arpUp', 'light', 'fancy', 'build', 'cinematic'];
 // What makes sense with one note at a time, and what to call it
-const LINE = ['hold', 'pulse', 'short', 'comp', 'arpUp', 'arpUpDown', 'light', 'fancy', 'tinkle', 'build', 'melody'];
+const LINE = ['hold', 'pulse', 'short', 'comp', 'arpUp', 'arpUpDown', 'light', 'fancy', 'tinkle', 'build', 'cinematic', 'melody'];
 const LINE_NAMES = { hold: 'Long notes', pulse: 'Repeated notes on the beat', comp: 'Rhythm of the beat' };
 /** Ways of playing where players with one note each share the chord out */
-const SHARED = ['hold', 'pulse', 'short', 'comp'];
+const SHARED = ['hold', 'pulse', 'short', 'comp', 'drive'];
 const DRUMMING = ['kit', 'light', 'fancy', 'build'];
 const stylesFor = (inst) => (INSTRUMENTS[inst].drums ? DRUMMING : INSTRUMENTS[inst].bass ? BASS : INSTRUMENTS[inst].one ? LINE : CHORDAL);
 const styleName = (inst, style) => (INSTRUMENTS[inst].one && LINE_NAMES[style]) || STYLES[style];
@@ -383,6 +387,7 @@ const PLAYING = {
   fancy: { name: 'Fancy finger work', chords: 'fancy', bass: 'fancy', drums: 'fancy' },
   tinkle: { name: 'Tinkles', chords: 'tinkle', bass: 'roots', drums: 'light' },
   build: { name: 'Building tension', chords: 'build', bass: 'build', drums: 'build' },
+  cinema: { name: 'Cinematic', chords: 'cinematic', bass: 'cinematic', drums: 'kit' },
 };
 const styleIn = (playing, inst) => {
   const I = INSTRUMENTS[inst];
@@ -470,7 +475,7 @@ const PEDAL_INPUTS = [
 ];
 
 const part = (inst, style, density = 1, level = 100, extra = {}) => ({ inst, style, density, level, ...extra });
-// Also the styles a chord can be given: see playedIn
+// Also among the things chords can be given to play: see WHOLE and playedIn
 const STARTERS = {
   lateNight: { name: 'Late-night piano', bpm: 72, mood: 'romantic', groove: 'laidBack', beat: 'ballad', text: 'Dm9 | G13 | Cmaj9 | Am7 | Dm9 | G7b9 | Cmaj7 | C6',
     parts: [part('piano', 'ballad'), part('bass', 'roots'), part('pad', 'hold', 1, 75)] },
@@ -488,6 +493,24 @@ const STARTERS = {
     parts: [part('piano', 'stride'), part('lead', 'melody', 0, 80)] },
 };
 
+/** What everyone can be told to play for a few chords: one way of playing, or what a sketch's band plays */
+const WHOLE = { ...PLAYING, ...Object.fromEntries(Object.entries(STARTERS).filter(([id]) => !PLAYING[id]).map(([id, s]) => [id, { name: `Like ${s.name}` }])) };
+
+// How it's played, whatever it is. db: louder or softer. short: share of its length a note keeps, and `most`
+// ms at that. smooth: every note lasts until the next. range: how far accents stand out. arc: decibels at
+// the start, middle and end of the chords it's given to, taken together.
+const HOWS = {
+  softShort: { name: 'Soft and short', db: -5, short: 0.45, most: 260 },
+  softLong: { name: 'Soft and smooth', db: -5, smooth: true, range: 0.7 },
+  gentle: { name: 'Light and bouncy', db: -2, short: 0.6, most: 320, range: 1.35 },
+  warm: { name: 'Warm and full', db: 1, smooth: true },
+  intenseShort: { name: 'Intense and short', db: 4, short: 0.45, most: 220, range: 1.5 },
+  intenseLong: { name: 'Intense and sustained', db: 4, smooth: true, range: 1.2 },
+  sweeping: { name: 'Long and sweeping', smooth: true, arc: [-4, 4, -3] },
+  growing: { name: 'Growing louder', arc: [-6, -1, 4] },
+  fading: { name: 'Dying away', arc: [0, -4, -9] },
+};
+
 /**
  * How a part plays a chord that has one of the STARTERS as its style: as the same instrument
  * does there, or else one that plays alike. With neither, it goes on as it was.
@@ -499,7 +522,7 @@ function playedIn(id, part) {
   return p ? { ...part, style: p.style, density: p.density } : part;
 }
 
-return { INSTRUMENTS, STYLES, SHARED, stylesFor, styleName, PLAYING, styleIn, playingOf, MOODS, GROOVES, BEATS, DRUM_NOTES, PEDAL_INPUTS, STARTERS, playedIn };
+return { INSTRUMENTS, STYLES, SHARED, stylesFor, styleName, PLAYING, styleIn, playingOf, MOODS, GROOVES, BEATS, DRUM_NOTES, PEDAL_INPUTS, STARTERS, WHOLE, HOWS, playedIn };
 })();
 const feelModule = (() => {
 // How people actually play, measured from recordings by scripts/study.
@@ -637,6 +660,7 @@ function levelAt(curve, t) {
  * notes: [{ t, d, p, v }] in ticks, sorted. opts: { inst, amount (1 is as measured), ppq, length, msPerTick(t) }.
  * ties: some notes are held on while others change, as Midigen writes them. The swells then follow how
  * much changes, and a note is slurred into whatever comes when it ends.
+ * force(t): decibels to add at a moment, for playing asked to be softer, louder or to grow.
  * Returns { notes, curve: [{ t, v }], report: { joined, breaths, strums, short } }; curve is empty
  * for instruments whose loudness is settled as each note is struck.
  */
@@ -730,7 +754,7 @@ function lengths(list, F, { length, msPerTick, ties }, report) {
   });
 }
 
-function fades(list, F, amount, { length, msPerTick, ppq, ties }, report) {
+function fades(list, F, amount, { length, msPerTick, ppq, ties, force }, report) {
   // A new shape begins when most of what's sounding is new, so a tune over a held chord doesn't pump it.
   // With ties, a chord that changes in part gets part of one
   const groups = chordsOf(list, (t) => Math.min(60 / msPerTick(t), ppq / 8));
@@ -774,7 +798,7 @@ function fades(list, F, amount, { length, msPerTick, ppq, ties }, report) {
     const points = s.rest ? F.last : F.joined;
     // The held notes share the controller, so the less that changes, the shallower the dip
     const on = s.rest ? 1 : segs[i + 1]?.turn ?? 1;
-    const want = (t) => { const x = (t - s.a) / (s.b - s.a); return (s.level + at(points, x) * deep * (s.turn + (on - s.turn) * x)) * amount; };
+    const want = (t) => { const x = (t - s.a) / (s.b - s.a); return (s.level + at(points, x) * deep * (s.turn + (on - s.turn) * x)) * amount + (force?.(t) ?? 0); };
     const ease = 0.35 * (0.3 + 0.7 * s.turn);
     const step = Math.max(1, Math.round(20 / ms));
     if (db === null) { db = want(s.a); put(curve.length ? Math.max(curve.at(-1).t + 1, s.a - Math.round(30 / ms)) : 0, toValue(db)); }
@@ -954,7 +978,7 @@ const engineModule = (() => {
 const { parseChord, detectKey, scaleOf, voice, near, mod12, parseProgression } = theoryModule;
 const { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } = feelModule;
 const { shapePart } = shapeModule;
-const { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, SHARED, playedIn } = presetsModule;
+const { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, SHARED, PLAYING, HOWS, styleIn, stylesFor, playedIn } = presetsModule;
 const { holdOver, shareOut, leadAll } = voicingModule;
 
 const PPQ = 480;
@@ -1107,12 +1131,29 @@ function placed(hits, c, step) {
 
 const inSixteenths = (beat) => [beat.comp, beat.bass, ...Object.values(beat.kit)].some((p) => [...p].some((ch, s) => s % 2 && /x/i.test(ch)));
 
-// What a chord's own style brings: its mood, and its beat if that's in the song's time signature
+// A sketch's band brings its beat along, if that's in the song's time signature
 function lookOf(style, song) {
   const S = STARTERS[style];
   if (!S) return null;
   const beatId = BEATS[S.beat].meter.join() === BEATS[song.beat].meter.join() ? S.beat : song.beat;
-  return { style, mood: MOODS[S.mood], beatId, beat: BEATS[beatId], sixteenths: inSixteenths(BEATS[beatId]) };
+  return { style, beatId, beat: BEATS[beatId], sixteenths: inSixteenths(BEATS[beatId]) };
+}
+
+/**
+ * What a part plays on a chord, and how. The chord's word to this one part comes first, then its word
+ * to everyone, then what the part usually plays. What and how are looked up apart, so neither changes the other.
+ */
+function askedOf(part, chord) {
+  const I = INSTRUMENTS[part.inst];
+  const own = chord.parts?.[part.id];
+  const how = HOWS[own?.how] ?? HOWS[chord.how] ?? null;
+  let plays = part;
+  if (stylesFor(part.inst).includes(own?.plays)) plays = { ...part, style: own.plays };
+  else if (PLAYING[chord.style]) plays = { ...part, style: styleIn(chord.style, part.inst) };
+  else if (STARTERS[chord.style]) plays = playedIn(chord.style, part);
+  // Cinematic comes to different notes when it's short: driving ones, not held
+  if (plays.style === 'cinematic') plays = { ...plays, style: how?.short ? 'drive' : I.bass ? 'roots' : I.long ? 'hold' : 'arpUpDown' };
+  return { part: plays, how, dry: !!how?.short || (plays.style !== part.style && DRY.includes(plays.style)) };
 }
 
 /** Makes every part of the song. Everything in the result is in ticks. */
@@ -1143,7 +1184,7 @@ function generate(song) {
   const chords = song.chords.map((c) => {
     const parsed = parseChord(c.n) ?? { rest: true, iv: [] };
     const look = lookOf(c.style, song);
-    const out = { n: c.n, s0: at, e0: at + c.len, len: c.len, nudge: c.nudge || 0, look, chord: song.colour ? colourChord(parsed, (look?.mood ?? mood).colour, scale) : parsed };
+    const out = { n: c.n, s0: at, e0: at + c.len, len: c.len, nudge: c.nudge || 0, look, asks: { style: c.style, how: c.how, parts: c.parts }, chord: song.colour ? colourChord(parsed, mood.colour, scale) : parsed };
     at += c.len;
     return out;
   });
@@ -1161,7 +1202,7 @@ function generate(song) {
   for (const { s0, e0, look } of chords) {
     const last = stretches.at(-1);
     if (last && last.look?.style === look?.style) last.to = e0;
-    else stretches.push({ from: s0, to: e0, look, mood: look?.mood ?? mood, beat: look?.beat ?? beat, beatId: look?.beatId ?? song.beat });
+    else stretches.push({ from: s0, to: e0, look, beat: look?.beat ?? beat, beatId: look?.beatId ?? song.beat });
   }
   const stretchAt = (t) => stretches.find((x) => t < x.to - EPS) ?? stretches.at(-1);
   const secs = (t) => (t * 60) / song.bpm;
@@ -1177,12 +1218,21 @@ function generate(song) {
     return clamp((t - k * climb) / ((k === climbs - 1 ? total : (k + 1) * climb) - k * climb), 0, 1);
   };
   // Two players showing off at once is a mess, so those with the same style take a bar each
+  const asked = new Map(song.parts.map((p) => [p.id, chords.map((c) => askedOf(p, c.asks))]));
+  chords.forEach((c, i) => { c.i = i; });
+  const chordAt = (t) => {
+    let [lo, hi] = [0, chords.length - 1];
+    while (lo < hi) { const k = (lo + hi + 1) >> 1; if (chords[k].s0 <= t + EPS) lo = k; else hi = k - 1; }
+    return chords[lo];
+  };
+  const ask = (part, c) => asked.get(part.id)[c.i];
   const myTurn = (part, t) => {
-    const all = song.parts.filter((p) => p.style === part.style && !INSTRUMENTS[p.inst].bass && !INSTRUMENTS[p.inst].drums && (!p.mute || p === part));
-    return all[Math.floor(t / bar + EPS) % all.length] === part;
+    const c = chordAt(t);
+    const all = song.parts.filter((p) => ask(p, c).part.style === part.style && !INSTRUMENTS[p.inst].bass && !INSTRUMENTS[p.inst].drums && (!p.mute || p.id === part.id));
+    return all[Math.floor(t / bar + EPS) % all.length]?.id === part.id;
   };
   const quickest = 15000 / song.bpm < 85 ? 0.5 : 0.25; // sixteenths, while hands can keep up
-  const ctx = { rise, myTurn, quickest, human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, sixteenths, total, length, ms, tick, chords, warp, stretches, stretchAt };
+  const ctx = { rise, myTurn, ask, chordAt, quickest, human, drift, loud: (t) => loud(secs(t)), song, mood, groove, beat, bar, scale, pulse, sixteenths, total, length, ms, tick, chords, warp, stretches, stretchAt };
   ctx.shares = share(ctx);
   const parts = song.parts.map((p) => makePart(p, ctx));
   // Drums live on channel 10; everyone else gets the next free channel
@@ -1196,26 +1246,43 @@ function generate(song) {
   return { song, parts, chords, key, length, bar: bar * PPQ, meter: beat.meter };
 }
 
-const howIn = (c, part) => (c.look ? playedIn(c.look.style, part) : part);
+/** Louder and softer, in decibels, as a part was asked to be. Chords in a row asked the same make one arc. */
+function forceOf(part, { chords, ask, tick }) {
+  const runs = [];
+  for (const c of chords) {
+    const { how } = ask(part, c);
+    if (runs.length && runs.at(-1).how === how) runs.at(-1).to = tick(c.e);
+    else runs.push({ how, from: tick(c.s), to: tick(c.e) });
+  }
+  if (!runs.some((x) => x.how)) return null;
+  return (t) => {
+    const { how, from, to } = runs.find((x) => t < x.to) ?? runs.at(-1);
+    if (!how) return 0;
+    const [a, b, c] = how.arc ?? [0, 0, 0];
+    const x = clamp((t - from) / (to - from), 0, 1) * 2;
+    const ease = (y) => (1 - Math.cos(y * Math.PI)) / 2;
+    return (how.db ?? 0) + (x < 1 ? a + (b - a) * ease(x) : b + (c - b) * ease(x - 1));
+  };
+}
 
 /**
  * Players with one note each make up the chords between them, so no two parts are written without
  * the other. A muted one keeps its note: muting is for listening, and shouldn't change the rest.
  * Returns, for each chord, each part's pitch by its id.
  */
-function share({ song, chords, mood }) {
+function share({ song, chords, mood, ask }) {
   const bassed = song.parts.some((p) => INSTRUMENTS[p.inst].bass);
   const seen = new Map();
   const rows = [];
   const out = chords.map(() => new Map());
   chords.forEach((c, i) => {
     if (c.chord.rest) return;
-    const players = song.parts.filter((p) => INSTRUMENTS[p.inst].one && !INSTRUMENTS[p.inst].bass && SHARED.includes(howIn(c, p).style)).map((p) => {
+    const players = song.parts.filter((p) => INSTRUMENTS[p.inst].one && !INSTRUMENTS[p.inst].bass && SHARED.includes(ask(p, c).part.style)).map((p) => {
       const I = INSTRUMENTS[p.inst];
-      return { id: p.id, center: clamp(I.center + p.octave * 12 + (c.look?.mood ?? mood).shift * 0.4, I.lo + 5, I.hi - 5), lo: I.lo, hi: I.hi };
+      return { id: p.id, center: clamp(I.center + p.octave * 12 + mood.shift * 0.4, I.lo + 5, I.hi - 5), lo: I.lo, hi: I.hi };
     }).sort((a, b) => a.center - b.center);
     if (!players.length) return;
-    const same = `${c.n} ${c.look?.style}`;
+    const same = `${c.n} ${players.map((p) => p.id)}`;
     if (!seen.has(same)) seen.set(same, shareOut(c.chord, players, bassed));
     rows.push({ i, players, all: seen.get(same) });
   });
@@ -1224,7 +1291,7 @@ function share({ song, chords, mood }) {
 }
 
 function makePart(part, ctx) {
-  const { song, groove, ms, tick, chords, length, pulse, bar, stretchAt } = ctx;
+  const { song, groove, ms, tick, chords, length, pulse, bar, ask, chordAt, mood } = ctx;
   const I = INSTRUMENTS[part.inst];
   const rand = rng(song.seed * 7919 + part.id * 104729);
   const { human } = ctx;
@@ -1241,11 +1308,10 @@ function makePart(part, ctx) {
     chords.forEach((c, i) => {
       if (c.chord.rest || c.e - c.s < EPS) return;
       const shift = part.octave * 12;
-      const how = howIn(c, part);
-      const holds = I.long && how.density < 2 && how.style === (I.bass ? 'roots' : 'hold');
+      const { part: how, how: manner } = ask(part, c);
+      const holds = I.long && !manner?.short && how.density < 2 && how.style === (I.bass ? 'roots' : 'hold');
       const hold = (notes) => held.push({ from: c.s, to: c.e, notes, c, density: how.density });
       const here = c.look ? { ...ctx, ...c.look } : ctx;
-      const { mood } = here;
       if (I.bass && holds) return hold([bassRoot(c, I, shift)]);
       if (I.bass) return bassLine(how, c, chords[i + 1] ?? chords[0], I, shift, here, emit, rand);
       if (how.style === 'melody') return melody(how, c, I, shift, here, emit, line);
@@ -1273,10 +1339,15 @@ function makePart(part, ctx) {
   const reach = Math.min(16 * human, (60000 / song.bpm / 4) * 0.15);
   const tether = (x) => (reach ? reach * Math.tanh(x / reach) : 0);
   const mid = raw.reduce((n, x) => n + x.p, 0) / raw.length;
+  const force = forceOf(part, ctx);
+  // Where the next note starts, for playing that joins every one up
+  const starts = [...new Set(raw.map((n) => n.t))].sort((x, y) => x - y);
+  const following = new Map(starts.map((t, i) => [t, starts.slice(i + 1, i + 4).find((x) => x > t + 0.05)]));
   let notes = [];
   for (const n of raw) {
     const L = loose.get(Math.round(n.t * 96));
-    const { mood } = n.c ? n.c.look ?? ctx : stretchAt(n.t);
+    const { how } = ask(part, n.c ?? chordAt(n.t));
+    const range = mood.range * (how?.range ?? 1);
     const inBar = n.t % bar;
     const onPulse = Math.abs(n.t / pulse - Math.round(n.t / pulse)) < 0.01;
     const on8 = Math.abs(n.t * 2 - Math.round(n.t * 2)) < 0.01;
@@ -1284,7 +1355,7 @@ function makePart(part, ctx) {
     const metric = n.set ? 1 : inBar < 0.01 ? 1.06 : onPulse ? 1 : on8 ? (1 + groove.ghost) / 2 : groove.ghost;
     const beatWeight = n.even ? 1 + (metric - 1) * 0.3 : metric;
     const phrase = Math.sin(((n.t % (bar * 4)) / (bar * 4)) * Math.PI) * 5 - 2 + ctx.loud(n.t) * 5 * human * mood.range;
-    const accent = 1 + (n.v * beatWeight - 1) * mood.range;
+    const accent = 1 + (n.v * beatWeight - 1) * range;
     const line = I.drums ? 0 : clamp((n.p - mid) * PIANO.perSemitone, -6, 6);
     const late = I.drums && n.p === DRUM_NOTES.kick ? 0 : groove.late + (onPulse ? 0 : groove.off);
     const lean = ctx.drift(n.t) * BAND.driftMs * human;
@@ -1293,9 +1364,11 @@ function makePart(part, ctx) {
     const t = clamp(tick(n.t) + Math.round(ms(late + tether(lean + stray) + n.delay)), 0, length - 1);
     // Fingers come up by the chord change, so nothing old is caught by the next pedal press
     const stop = n.c ? n.until ?? n.c.end : length;
-    const end = n.c ? Math.min(tick(n.t + n.d), stop) : Math.min(t + ms(60), length);
+    let end = n.c ? Math.min(tick(n.t + n.d), stop) : Math.min(t + ms(60), length);
+    if (n.c && how?.short) end = Math.min(end, t + Math.max(ms(70), Math.min((end - t) * how.short, ms(how.most))));
+    if (n.c && how?.smooth) end = Math.max(end, Math.min(stop, tick(following.get(n.t) ?? n.c.e)));
     const base = n.set ? n.set + (I.vel - 88) + mood.vel * 0.7 + (n.v - 1) * 20 : (I.vel + mood.vel) * accent;
-    const v = clamp(Math.round((base + phrase + L.v + line + n.lean) * (part.level / 100)), 1, 127);
+    const v = clamp(Math.round((base + phrase + L.v + line + n.lean + (force ? force(t) * 3 : 0)) * (part.level / 100)), 1, 127);
     let p = Math.round(n.p);
     // Nobody can play below or above their instrument
     if (I.one) { while (p < I.lo) p += 12; while (p > I.hi) p -= 12; }
@@ -1303,7 +1376,7 @@ function makePart(part, ctx) {
     notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: stop });
   }
   const pedalled = part.pedal && !I.drums;
-  const moves = pedalled ? pedal(ctx) : [];
+  const moves = pedalled ? pedal(ctx, (c) => ask(part, c).dry) : [];
   if (pedalled) {
     // Hands hold a new chord down until the foot is back to catch it
     for (let i = 1; i < moves.length; i++) {
@@ -1320,7 +1393,7 @@ function makePart(part, ctx) {
   const fades = song.fades ?? { cc: 11, amount: 1 };
   let curve = [];
   if (I.fade && fades.amount) {
-    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1), ties: true });
+    const made = shapePart(notes, { inst: part.inst, amount: fades.amount, ppq: PPQ, length, msPerTick: () => 1 / ms(1), ties: true, force });
     notes = tidy(made.notes, length);
     curve = made.curve;
   }
@@ -1374,15 +1447,16 @@ function tidy(notes, length) {
  * Pedal moves: up just after each new chord lands, so the old one is still
  * ringing as the new one starts, then down again once it's clear.
  */
-function pedal({ song, chords, length, ms, tick, bar, pulse, human, groove, drift }) {
+function pedal({ song, chords, length, ms, tick, bar, pulse, human, groove, drift }, dry) {
   // The foot follows the hands: behind the beat when they are
   const foot = (t) => (t > 0 && t < length ? clamp(t + Math.round(ms(groove.late + drift(t / PPQ) * BAND.driftMs * human)), 1, length - 1) : t);
   const rand = rng(song.seed * 17 + 5); // one foot: the same for every part
   const marks = new Map(); // tick -> is there a chord to catch
   for (const c of chords) {
-    marks.set(foot(c.tick), !c.chord.rest);
+    const catches = !c.chord.rest && !dry(c); // the foot stays off where notes are short
+    marks.set(foot(c.tick), catches);
     const step = song.pedal.change === 'bar' ? bar : song.pedal.change === 'half' ? halfOf(bar, pulse) : 0;
-    if (step && !c.chord.rest) {
+    if (step && catches) {
       for (const h of gridHits(step, c.s, c.e, bar)) if (h.t > c.s + 0.25) marks.set(foot(tick(h.t)), true);
     }
   }
@@ -1492,6 +1566,9 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
   } else if (style === 'short') {
     // Off the string: about half of each step sounds, and never long enough to swell
     for (const h of grid(rate(density, pulse))) if (!drop(h)) roll(notes, h.t, Math.min(h.d * 0.55, (0.3 * ctx.song.bpm) / 60), h.acc, 0);
+  } else if (style === 'drive') {
+    for (const h of driving(grid, density, ctx)) roll(notes.slice(-3), h.t, h.d, h.acc, 0);
+    if (I.left) for (const h of grid(bar)) under(h.t, pulse, root, 1.1);
   } else if (style === 'comp' || style === 'strum') {
     const swap = density === 2 ? busier(beat.comp) : beat.comp;
     let hits = patternHits(swap, c.s, c.e);
@@ -1550,6 +1627,16 @@ function chordPart(part, c, notes, I, shift, ctx, emit, rand, line) {
     if (I.left) under(c.s, span * 0.95, root, 0.95);
   }
   for (const [t, d, p, v] of roots) emit(c, t, d, p, v, -(before.get(t) ?? 0));
+}
+
+// Repeated notes that push a scene along. In four, accents in threes pull against the beat.
+function driving(grid, density, { bar, pulse, quickest }) {
+  const step = [pulse, 0.5, quickest][density];
+  return grid(step).map((h) => {
+    const n = stepIn(h.t, bar, 0.5);
+    const strong = bar === 4 && density ? [0, 3, 6].includes(n) && isOn(h.t, 0.5) : isOn(h.t, pulse);
+    return { ...h, acc: strong ? 1.12 : 0.86 };
+  });
 }
 
 // Finger work. A beat at a time, so every figure starts on a beat whatever the time signature.
@@ -1708,7 +1795,9 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
   const len = () => clamp(base + gauss(rand) * 0.08 * human, 0.4, 1.02);
   const half = halfOf(bar, pulse);
   const grid = (step) => placed(gridHits(step, c.s, c.e, bar), c, step);
-  if (style === 'roots') {
+  if (style === 'drive') {
+    for (const h of driving(grid, density, ctx)) emit(c, h.t, h.d, root, h.acc);
+  } else if (style === 'roots') {
     const hits = density ? grid(density === 1 ? bar : half) : [{ t: c.s, d: c.e - c.s, acc: 1 }];
     if (hits[0].t > c.s + EPS) hits.unshift({ t: c.s, d: hits[0].t - c.s, acc: 1 });
     for (const h of hits) emit(c, h.t, Math.min(h.d * len(), c.e - h.t), root, h.acc);
@@ -1859,10 +1948,13 @@ function melody(part, c, I, shift, ctx, emit, line) {
 }
 
 function drums(part, ctx, emit, rand, raw) {
-  const { total, bar, human, pulse, rise, quickest, stretches, stretchAt } = ctx;
-  const { style } = part;
-  const [light, fancy, build] = ['light', 'fancy', 'build'].map((s) => s === style);
-  const density = fancy ? 2 : light ? Math.max(0, part.density - 1) : part.density;
+  const { total, bar, human, pulse, rise, quickest, stretches, stretchAt, ask, chordAt, chords } = ctx;
+  // What's asked for can change from chord to chord
+  const at = (t) => {
+    const p = ask(part, chordAt(t)).part;
+    const [light, fancy, build] = ['light', 'fancy', 'build'].map((s) => s === p.style);
+    return { light, fancy, build, density: fancy ? 2 : light ? Math.max(0, p.density - 1) : p.density };
+  };
   const feelAt = (t) => DRUMS[DRUM_FAMILY[stretchAt(t).beatId]];
   const role = (piece) => (piece === 'kick' ? 'kick' : ['snare', 'rim', 'clap'].includes(piece) ? 'snare' : 'hat');
   // set is the loudness drummers give this piece on this sixteenth
@@ -1874,13 +1966,14 @@ function drums(part, ctx, emit, rand, raw) {
     if (vel) raw.at(-1).set = (piece === 'pedalhat' ? 58 : vel[pos]) - soft + gauss(rand) * 5 * human;
   };
   // How much louder or softer this moment is: light playing is soft, and tension grows
-  const push = (t) => (light ? -20 : build ? rise(t) * 26 - 16 : 0);
+  const push = (t, { light, build } = at(t)) => (light ? -20 : build ? rise(t) * 26 - 16 : 0);
   const lift = () => { const n = raw.at(-1); if (n.set) n.set += push(n.t); else n.v *= 1 + push(n.t) / 88; };
   const taken = new Set();
   for (const { from, to, beat, beatId } of stretches) for (const [part0, pattern] of Object.entries(beat.kit)) {
     const feel = DRUMS[DRUM_FAMILY[beatId]];
-    const piece = light && ['snare', 'clap'].includes(part0) ? 'rim' : part0;
     for (const h of patternHits(pattern, from, to)) {
+      const { light, build, density } = at(h.t);
+      const piece = light && ['snare', 'clap'].includes(part0) ? 'rim' : part0;
       // Tension starts with the kick and cymbals, and the snare joins later
       if (build && role(piece) === 'snare' && rise(h.t) < 0.25) continue;
       const cym = piece === 'hat' || piece === 'ride';
@@ -1892,28 +1985,31 @@ function drums(part, ctx, emit, rand, raw) {
     }
   }
   // Ghost notes: the quiet snare taps between the main hits
-  const ghosts = ({ beat, beatId }) => (beat.kit.snare && DRUMS[DRUM_FAMILY[beatId]] && !light && !build ? [0, 0.12, 0.24][density] * Math.min(1, human) * (beatId === 'funk' || beatId === 'hiphop' ? 1.4 : 0.7) * (fancy ? 1.6 : 1) : 0);
-  const filled = density && !light && !build && total >= bar * 4;
+  const ghosts = ({ beat, beatId }, { light, fancy, build, density }) => (beat.kit.snare && DRUMS[DRUM_FAMILY[beatId]] && !light && !build ? [0, 0.12, 0.24][density] * Math.min(1, human) * (beatId === 'funk' || beatId === 'hiphop' ? 1.4 : 0.7) * (fancy ? 1.6 : 1) : 0);
+  const last = at(total - EPS);
+  const filled = last.density && !last.light && !last.build && total >= bar * 4;
   for (let s = 1; s < (filled ? total - 1 : total) * 4; s += 2) {
     const t = s / 4;
-    if (!taken.has(`snare${t}`) && rand() < ghosts(stretchAt(t))) hit('snare', t, 1, 4);
+    if (!taken.has(`snare${t}`) && rand() < ghosts(stretchAt(t), at(t))) hit('snare', t, 1, 4);
   }
-  const drumAt = (t) => DRUM_NOTES[stretchAt(t).beat.kit.snare || build ? 'snare' : 'rim'];
-  if (build) {
+  const drumAt = (t) => DRUM_NOTES[stretchAt(t).beat.kit.snare || at(t).build ? 'snare' : 'rim'];
+  const all = chords.map((c) => at(c.s0));
+  if (all.some((x) => x.build)) {
     // A roll that doubles up as the phrase runs out
     for (let k = 0; k * 0.25 < total - EPS; k++) {
       const t = k * 0.25;
       const r = rise(t);
-      if (r < 0.5 || t % (r < 0.75 || !density ? 0.5 : quickest) || taken.has(`snare${t}`)) continue;
+      const { build, density } = at(t);
+      if (!build || r < 0.5 || t % (r < 0.75 || !density ? 0.5 : quickest) || taken.has(`snare${t}`)) continue;
       emit(null, t, 0.2, drumAt(t));
       raw.at(-1).set = 38 + (r - 0.5) * 130 + (isOn(t, pulse) ? 8 : 0) + gauss(rand) * 4 * human;
     }
   }
-  if (fancy) {
+  if (all.some((x) => x.fancy)) {
     // A quick answer on the last beat of every other bar
     for (let end = bar * 2; end < total - EPS; end += bar * 2) {
       for (let t = end - pulse; t < end - EPS; t += quickest) {
-        if (taken.has(`snare${t}`) || rand() < 0.25) continue;
+        if (!at(t).fancy || taken.has(`snare${t}`) || rand() < 0.25) continue;
         emit(null, t, 0.2, drumAt(t));
         raw.at(-1).set = 60 + (1 - (end - t) / pulse) * 36 + gauss(rand) * 5 * human;
       }
@@ -2792,7 +2888,7 @@ return { clockOf, hearTempo, tellTempo };
 const suggestModule = (() => {
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-const { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } = theoryModule;
+const { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass, asksOf } = theoryModule;
 const { MOODS } = presetsModule;
 const { songKey, barOf, rng } = engineModule;
 
@@ -2922,8 +3018,7 @@ function suggest(song, picked, take = 0) {
     const text = line.map((w) => w.n).join();
     if (!ideas.has(text)) ideas.set(text, line);
   }
-  const { style } = chords[last] ?? {};
-  const fresh = [...ideas.values()].at(-1).map((w) => ({ n: w.n, len, nudge: 0, ...(style ? { style } : {}) }));
+  const fresh = [...ideas.values()].at(-1).map((w) => ({ n: w.n, len, nudge: 0, ...asksOf(chords[last] ?? {}) }));
   return { chords: [...chords.slice(0, from), ...fresh, ...chords.slice(from)], from, count };
 }
 
@@ -2935,7 +3030,7 @@ const createModule = (() => {
 // a channel (0 for the usual one).
 const { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } = theoryModule;
 const { FADE_INPUTS } = shapeModule;
-const { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
+const { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, WHOLE, HOWS } = presetsModule;
 const { generate, starterSong, songKey, barOf, unitOf, PPQ } = engineModule;
 const { suggest } = suggestModule;
 const { toMidi } = midiModule;
@@ -2960,6 +3055,8 @@ const createAbout = () => JSON.stringify({
   beats: list(BEATS, (b, id) => ({ name: `${b.name}, ${b.meter.join('/')}`, meter: b.meter, bar: barOf(id), unit: unitOf(id) })),
   instruments: list(INSTRUMENTS, (i, id) => ({ family: i.family ?? '', style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: styleName(id, s) })) })),
   starters: list(STARTERS),
+  whole: list(WHOLE),
+  hows: list(HOWS),
   keys: [{ id: 'auto', name: 'Work it out' }, ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => ({ id: `${tonic}:${mode}`, name: keyName({ tonic, mode }) })))],
   pedals: PEDAL_INPUTS.map((p) => ({ id: `${p.cc}`, name: `${p.cc}: ${p.name}` })),
   fades: FADE_INPUTS.map((f) => ({ id: `${f.cc}`, name: `${f.cc}: ${f.name}` })),

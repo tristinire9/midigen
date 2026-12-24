@@ -1,7 +1,7 @@
 // The page: keeps the song, draws it, and turns every change into new music.
-import { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar, carryOver } from './theory.js';
+import { parseChord, parseProgression, progressionText, chordsBefore, overBass, bassNames, diatonic, keyName, rebar, carryOver, asksOf } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
-import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, styleIn, playingOf } from './presets.js';
+import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, PLAYING, WHOLE, HOWS, styleIn, playingOf } from './presets.js';
 import { generate, starterSong, newPart, setStyle, songKey, barOf, unitOf } from './engine.js';
 import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
@@ -118,8 +118,7 @@ function drawEditor(unit) {
   $('cWhich').textContent = many ? all.length : c.n || 'empty';
   put($('cName'), c.n);
   $('cName').disabled = many;
-  const styles = new Set(all.map((i) => STARTERS[song.chords[i].style] ? song.chords[i].style : ''));
-  $('cStyle').value = styles.size === 1 ? [...styles][0] : 'mixed';
+  drawAsks(all);
   $('cAll').disabled = all.length === song.chords.length;
   $('cPicked').textContent = many ? `${all.length} chords selected` : song.chords.length > 1 ? `${c.n || 'Empty'} selected. Shift-click for more.` : '';
   put($('cLen'), +(c.len / unit).toFixed(3));
@@ -143,6 +142,49 @@ function drawEditor(unit) {
   $('cDel').disabled = song.chords.length === chosen.size;
 }
 
+// What a chord asks of one part, or of all of them. What all of them play is kept as the chord's style.
+const askOf = (c, part, k) => (part ? c.parts?.[part]?.[k] : c[k === 'plays' ? 'style' : k]) || '';
+
+// A row for each instrument, with what it plays on the selected chords and how
+function drawAsks(all) {
+  const focus = document.activeElement?.id;
+  const pick = (part, k, usual, list) => {
+    const now = new Set(all.map((i) => { const v = askOf(song.chords[i], part, k); return list.some(([x]) => x === v) ? v : ''; }));
+    const one = now.size === 1 ? [...now][0] : 'mixed';
+    const items = [['', usual], ...(one === 'mixed' ? [['mixed', 'Different on each']] : []), ...list];
+    return `<select id="ask-${part || 'all'}-${k}" data-ask="${k}" data-of="${part}" aria-label="${k === 'how' ? 'How' : 'What'} ${part ? 'this instrument' : 'every instrument'} plays">${items.map(([v, n]) => `<option value="${v}"${v === one ? ' selected' : ''}${v === 'mixed' ? ' disabled' : ''}>${esc(n)}</option>`).join('')}</select>`;
+  };
+  const set = (k) => all.some((i) => askOf(song.chords[i], '', k));
+  const hows = Object.entries(HOWS).map(([v, x]) => [v, x.name]);
+  html('asks', `<b>On ${all.length > 1 ? `these ${all.length} chords` : 'this chord'}</b><b>Plays</b><b>How</b>
+    <span>All</span>${pick('', 'plays', 'Each its own', Object.entries(WHOLE).map(([v, x]) => [v, x.name]))}${pick('', 'how', 'To suit the mood', hows)}
+    ${song.parts.map((p, n) => `<span><i style="background:${colourOf(n)}"></i>${esc(INSTRUMENTS[p.inst].name)}</span>${pick(p.id, 'plays', set('plays') ? 'Same as all' : `Usual: ${styleName(p.inst, p.style)}`, stylesFor(p.inst).map((s) => [s, styleName(p.inst, s)]))}${pick(p.id, 'how', set('how') ? 'Same as all' : 'To suit the mood', hows)}`).join('')}`);
+  if (/^ask-/.test(focus)) $(focus)?.focus({ preventScroll: true });
+}
+
+/** Asks the selected chords for something. What's asked of all parts takes over from what each was asked. */
+function ask(part, k, v) {
+  change((s) => {
+    for (const i of chosen) {
+      const c = s.chords[i];
+      const parts = {};
+      for (const p of s.parts) {
+        const own = { ...c.parts?.[p.id] };
+        if (!part) delete own[k];
+        else if (String(p.id) === part) own[k] = v;
+        for (const x in own) if (!own[x]) delete own[x];
+        if (Object.keys(own).length) parts[p.id] = own;
+      }
+      const whole = { style: c.style, how: c.how, ...(part ? {} : { [k === 'plays' ? 'style' : k]: v }) };
+      const { style, how, parts: _, ...rest } = c;
+      s.chords[i] = { ...rest, ...asksOf({ ...whole, parts }) };
+    }
+  });
+}
+
+// In a word or two, for the chord's own block
+const askedText = (c) => [WHOLE[c.style]?.name, HOWS[c.how]?.name, c.parts && 'parts set'].filter(Boolean).join(', ');
+
 function drawPalette() {
   html('palette', diatonic(songKey(song), song.chords.some((c) => /7|9|11|13/.test(c.n))).map((n) => `<button type="button" data-n="${n}">${n}</button>`).join(''));
 }
@@ -158,7 +200,7 @@ function drawStage(unit) {
   $('lane').style.width = `${w}px`;
 
   const focus = document.activeElement?.dataset?.chord;
-  html('chords', result.chords.map((c, i) => `<div class="ch${chosen.has(i) ? ' on' : ''}${parseChord(c.n) ? '' : ' bad'}" style="left:${x(c.s * 480)}px;width:${x((c.e - c.s) * 480)}px"><button type="button" data-chord="${i}" aria-pressed="${chosen.has(i)}" title="${esc(c.n)}${c.look ? `, ${esc(STARTERS[c.look.style].name)}` : ''}">${esc(c.n || '?')}<small>${+(c.len / unit).toFixed(2)}${c.nudge ? (c.nudge < 0 ? ', early' : ', late') : ''}${c.look ? `, ${esc(STARTERS[c.look.style].name)}` : ''}</small></button><i data-size="${i}"></i></div>`).join(''));
+  html('chords', result.chords.map((c, i) => `<div class="ch${chosen.has(i) ? ' on' : ''}${parseChord(c.n) ? '' : ' bad'}" style="left:${x(c.s * 480)}px;width:${x((c.e - c.s) * 480)}px"><button type="button" data-chord="${i}" aria-pressed="${chosen.has(i)}" title="${esc([c.n, askedText(song.chords[i])].filter(Boolean).join(', '))}">${esc(c.n || '?')}<small>${+(c.len / unit).toFixed(2)}${c.nudge ? (c.nudge < 0 ? ', early' : ', late') : ''}${askedText(song.chords[i]) ? `, ${esc(askedText(song.chords[i]))}` : ''}</small></button><i data-size="${i}"></i></div>`).join(''));
   if (focus !== undefined) document.querySelector(`[data-chord="${focus}"]`)?.focus({ preventScroll: true });
 
   // Piano roll, then a strip for the drums, then the pedal
@@ -194,6 +236,9 @@ function drawStage(unit) {
   html('roll', `<svg width="${w}" height="${h}" role="img" aria-label="Piano roll of the generated notes">${s.join('')}</svg>`);
 }
 
+// How many chords ask a part for something other than its usual
+const others = (p) => song.chords.filter((c) => WHOLE[c.style] || c.parts?.[p.id]?.plays).length;
+
 function drawParts() {
   const focus = document.activeElement?.id;
   html('parts', song.parts.map((p, i) => {
@@ -208,7 +253,7 @@ function drawParts() {
         <button type="button" ${id('mute')} aria-pressed="${p.mute}">Mute</button>
         <button type="button" ${id('remove')} aria-label="Delete ${esc(I.name)}"${song.parts.length === 1 ? ' disabled title="A song needs at least one part"' : ''}>Delete</button>
         <button type="button" class="quiet" ${id('more')} aria-expanded="${more}" aria-label="More for ${esc(I.name)}">${more ? 'Less' : 'More'}</button>
-      </div>${more ? `<div class="more">
+      </div>${others(p) ? `<p class="differs">Plays what Chords says on ${others(p)} of ${song.chords.length} chords</p>` : ''}${more ? `<div class="more">
         <label>Busyness ${sel('density', [[0, 'Sparse'], [1, 'Medium'], [2, 'Busy']])}</label>
         ${I.drums ? '<span></span>' : `<label>Octave ${sel('octave', [[-2, '−2'], [-1, '−1'], [0, 'Normal'], [1, '+1'], [2, '+2']])}</label>`}
         <label>Level <output>${p.level}%</output><input type="range" min="30" max="140" step="5" value="${p.level}" ${id('level')}></label>
@@ -222,7 +267,6 @@ function drawParts() {
 
 // ---- Feel
 $('starter').innerHTML = `<option value="">Pick a sketch</option>${named(STARTERS)}`;
-$('cStyle').innerHTML = `<option value="">Same as the song</option><option value="mixed" disabled hidden>Different styles</option>${named(STARTERS)}`;
 $('mood').innerHTML = named(MOODS);
 $('playing').innerHTML = `<option value="" disabled>A mix, set in Parts</option>${named(PLAYING)}`;
 $('groove').innerHTML = named(GROOVES);
@@ -285,9 +329,7 @@ on('cLeft', 'click', () => move(-1));
 on('cRight', 'click', () => move(1));
 on('cCopy', 'click', () => change((s) => { const all = selected(); const at = all.at(-1) + 1; s.chords.splice(at, 0, ...all.map((i) => ({ ...s.chords[i] }))); pickOnly(at, all.length); }));
 on('cDel', 'click', () => change((s) => { const [at] = selected(); s.chords = s.chords.filter((_, i) => !chosen.has(i)); pickOnly(at); }));
-on('cStyle', 'change', (e) => change((s) => {
-  for (const i of chosen) { if (e.target.value) s.chords[i].style = e.target.value; else delete s.chords[i].style; }
-}));
+on('asks', 'change', (e) => ask(e.target.dataset.of, e.target.dataset.ask, e.target.value));
 on('cAll', 'click', () => { chosen = new Set(song.chords.keys()); draw({ parts: false }); });
 on('key', 'change', (e) => change((s) => { s.key = e.target.value; }));
 on('palette', 'click', (e) => {
@@ -390,7 +432,11 @@ on('parts', 'click', (e) => {
   const { part, k } = e.target.dataset;
   if (k === 'more') { if (!opened.delete(+part)) opened.add(+part); drawParts(); }
   if (k === 'mute') change((s) => { const p = s.parts.find((x) => x.id === +part); p.mute = !p.mute; });
-  if (k === 'remove') change((s) => { s.parts = s.parts.filter((p) => p.id !== +part); });
+  if (k === 'remove') change((s) => { 
+    s.parts = s.parts.filter((p) => p.id !== +part);
+    // Its number may be given to a new part, which shouldn't inherit what this one was asked
+    s.chords = s.chords.map(({ parts: { [part]: _, ...parts } = {}, ...c }) => ({ ...c, ...asksOf({ ...c, parts }) }));
+  });
   if (k === 'save') saveMidi(+part);
 });
 on('add', 'change', (e) => {

@@ -227,7 +227,7 @@ test('a chord can have a style of its own', () => {
     const r = check(song, style);
     assert.deepEqual(r.chords.map((c) => c.n), was.chords.map((c) => c.n), 'the harmony is the same');
     const rhythm = (x, k, a, b) => [...new Set(x.parts[k].notes.filter((n) => n.t >= a && n.t < b).map((n) => n.t))].join();
-    if (style !== 'bossa') for (const k of [0, 2, 3]) if (k !== 2 || style !== 'waltz') assert.notEqual(rhythm(r, k, from, to), rhythm(was, k, from, to), `${style} ${k}`);
+    if (style !== 'bossa') for (const k of [0, 2, 3]) if ((k !== 3 || style !== 'lateNight') && (k !== 2 || style !== 'waltz')) assert.notEqual(rhythm(r, k, from, to), rhythm(was, k, from, to), `${style} ${k}`);
     // The kit has no luck of its own to spare: outside the styled bars it hits what it did, fills and ghosts aside
     const kicks = (x) => x.parts[2].notes.filter((n) => n.p === 36 && (n.t < from || n.t >= to)).map((n) => n.t).join();
     assert.equal(kicks(r), kicks(was), style);

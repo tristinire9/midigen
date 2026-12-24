@@ -3,7 +3,7 @@
 // a channel (0 for the usual one).
 import { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
-import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
+import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, WHOLE, HOWS } from './presets.js';
 import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
 import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
@@ -28,6 +28,8 @@ export const createAbout = () => JSON.stringify({
   beats: list(BEATS, (b, id) => ({ name: `${b.name}, ${b.meter.join('/')}`, meter: b.meter, bar: barOf(id), unit: unitOf(id) })),
   instruments: list(INSTRUMENTS, (i, id) => ({ family: i.family ?? '', style: i.style, pedal: i.pedal, drums: !!i.drums, fades: !!i.fade, styles: stylesFor(id).map((s) => ({ id: s, name: styleName(id, s) })) })),
   starters: list(STARTERS),
+  whole: list(WHOLE),
+  hows: list(HOWS),
   keys: [{ id: 'auto', name: 'Work it out' }, ...['major', 'minor'].flatMap((mode) => Array.from({ length: 12 }, (_, tonic) => ({ id: `${tonic}:${mode}`, name: keyName({ tonic, mode }) })))],
   pedals: PEDAL_INPUTS.map((p) => ({ id: `${p.cc}`, name: `${p.cc}: ${p.name}` })),
   fades: FADE_INPUTS.map((f) => ({ id: `${f.cc}`, name: `${f.cc}: ${f.name}` })),

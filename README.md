@@ -21,7 +21,8 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 ## Create
 
 - Type chords (`Dm9 | G13 | Cmaj9 Am7`) or click them in where the text cursor is. For a chord over another bass note, type it (`G/F#`) or pick the **Bass note** of the selected chord. **Suggest some** adds chords after the selected one that suit your progression and lead into what comes next. Undo and click again for another idea.
-- Select a chord, or several with Shift or Ctrl (Cmd on Mac), and pick a **Style** to have only those played like a lo-fi loop, a bossa trio and so on. The chords, tempo and swing stay as they are.
+- Select a chord, or several with Shift or Ctrl (Cmd on Mac), and choose what each instrument **Plays** on them and **How**. **Plays** is the notes: arpeggios, long notes, cinematic and so on. **How** is the touch: soft and short, long and sweeping, growing louder. Neither changes the other. In a run of chords with the same **How**, a swell spreads across all of them. The **All** row sets every instrument at once. In the plug-in, these are under **Chords › What each instrument plays**.
+- What an instrument plays under **Parts** is its usual, for chords that don't say otherwise.
 - Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.
 - **Playing** sets how the whole band plays: simple chords, arpeggios, light or fancy finger work, tinkles, or building tension. Each instrument does it in its own way, and players with the same finger work take turns. Change one part on its own under Parts, where **More** has how busy it is.
@@ -99,7 +100,7 @@ Parts keep off channels your other parts are using. If you put one there yoursel
 Under **Chords** you can:
 
 - type another name, pick one under **Change to**, or pick a bass note
-- give the selected chords a **Style** of their own, which every part plays them in
+- choose what each instrument **Plays** on the selected chords, and **How**
 - **Delete** a chord (or press Delete). The chord before it carries on instead, so the rest stays in time with your track
 - drag the edge between two chords, or **Split**, **Join** and **Silence** them
 - **Type them all**, for a whole chord chart at once

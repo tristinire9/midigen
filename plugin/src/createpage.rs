@@ -115,6 +115,8 @@ pub struct CreatePage {
     first: bool,
     /// How many chords start before the text cursor, and how many there are, while there is a cursor
     cursor: Option<(usize, usize)>,
+    /// The Chords tab shows what each instrument plays, instead of the chords as text
+    playing: bool,
     /// The part whose details are open
     open: Option<u32>,
     /// Chords as they're being typed
@@ -188,6 +190,10 @@ fn remove(tune: &mut Tune, made: Option<&Made>, id: u32) {
         settle(tune, m);
     }
     tune.parts.retain(|p| p.id != id);
+    // Its number may go to a new part, which shouldn't inherit what this one was asked
+    for c in &mut tune.chords {
+        c.parts.remove(&id);
+    }
 }
 
 /// Styles a held pedal would undo or smear, as in `src/engine.js`
@@ -239,7 +245,7 @@ fn chords_before(text: &str, cursor: usize) -> usize {
 
 impl CreatePage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
-        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: Picked::default(), first: false, cursor: None, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, last_picked: Picked::default(), at: None }
+        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: Picked::default(), first: false, cursor: None, playing: false, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, last_picked: Picked::default(), at: None }
     }
 
     /// Notices changes, whoever made them, so they can be undone. One drag of a slider is one step.
@@ -418,6 +424,16 @@ impl CreatePage {
     fn chords(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>) {
         let beat = c.beats.iter().find(|b| b.id == tune.beat);
         let (bar, unit) = beat.map_or((4.0, 1.0), |b| (b.bar, b.unit));
+        ui.horizontal(|ui| {
+            tabs(ui, &mut self.playing, &[(false, "Write the chords"), (true, "What each instrument plays")]);
+            if self.playing && ui.add_enabled(self.picked.all.len() < tune.chords.len(), egui::Button::new("Select all")).clicked() {
+                self.picked.all = (0..tune.chords.len()).collect();
+            }
+        });
+        if self.playing {
+            (self.typed, self.cursor) = (None, None);
+            return asks(ui, tune, c, &self.picked);
+        }
         let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
         let out = TextEdit::multiline(&mut text).id(egui::Id::unique(TEXT)).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)).show(ui);
         let r = out.response.response;
@@ -443,8 +459,6 @@ impl CreatePage {
                 let _ = self.jobs.send(Job::Suggest(self.picked.all.iter().copied().collect(), self.takes));
                 self.takes = self.takes.wrapping_add(1);
             }
-            ui.label("Style");
-            style_box(ui, tune, c, &self.picked);
             if ui.add_enabled(self.picked.all.len() < tune.chords.len(), egui::Button::new("Select all")).clicked() {
                 self.picked.all = (0..tune.chords.len()).collect();
             }
@@ -468,7 +482,7 @@ impl CreatePage {
             for n in &m.palette {
                 if ui.button(n).clicked() {
                     let at = if self.first { 0 } else { (self.picked.last() + 1).min(tune.chords.len()) };
-                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, nudge: 0.0, style: String::new() });
+                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, ..Default::default() });
                     self.picked = Picked::from(at, 1);
                     self.first = false;
                 }
@@ -562,6 +576,7 @@ impl CreatePage {
         let instruments = names(&c.instruments, |i| (&i.id, &i.name));
         let mut gone = None;
         let several = tune.parts.len() > 1;
+        let (chords, count) = (&tune.chords, tune.chords.len());
         for (i, p) in tune.parts.iter_mut().enumerate() {
             let Some(kind) = c.instruments.iter().find(|k| k.id == p.inst) else { continue };
             let open = self.open == Some(p.id);
@@ -593,6 +608,13 @@ impl CreatePage {
                     gone = Some(p.id);
                 }
             });
+            let others = chords.iter().filter(|c| !c.style.is_empty() || !c.asks(Some(p.id), false).is_empty()).count();
+            if others > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    soft(ui, format!("Plays what Chords says on {others} of {count} chords"));
+                });
+            }
             if open {
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
@@ -773,30 +795,76 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
     ui.checkbox(&mut tune.programs, "Suggest sounds in saved files");
 }
 
-/// Gives the selected chords a style. Shows the one they share.
-fn style_box(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
-    let mut styles = picked.all.iter().filter_map(|i| tune.chords.get(*i)).map(|c| c.style.as_str());
-    let now = styles.next().unwrap_or("").to_string();
-    let same = styles.all(|s| s == now);
-    let shown = c.starters.iter().find(|n| n.id == now).map_or("Same as the song", |n| n.name.as_str());
+/// A row for each instrument, with what it plays on the selected chords and how
+fn asks(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
     let mut new = None;
-    ComboBox::from_id_salt("chord style").width(140.0).height(320.0).truncate().selected_text(if same { shown } else { "Different styles" }).show_ui(ui, |ui| {
-        if ui.selectable_label(same && now.is_empty(), "Same as the song").clicked() {
-            new = Some(String::new());
-        }
-        for n in &c.starters {
-            if ui.selectable_label(same && n.id == now, &n.name).clicked() {
-                new = Some(n.id.clone());
+    let chosen: Vec<&Chord> = picked.all.iter().filter_map(|i| tune.chords.get(*i)).collect();
+    let any = |how| chosen.iter().any(|c| !c.asks(None, how).is_empty());
+    let (what_all, how_all) = (any(false), any(true));
+    egui::Grid::new("asks").num_columns(3).spacing(Vec2::new(12.0, 6.0)).show(ui, |ui| {
+        soft(ui, match chosen.as_slice() {
+            [one] => format!("On {}", one.n),
+            many => format!("On {} chords", many.len()),
+        });
+        soft(ui, "Plays");
+        soft(ui, "How");
+        ui.end_row();
+        for n in 0..=tune.parts.len() {
+            let part = n.checked_sub(1).map(|i| &tune.parts[i]);
+            let kind = part.and_then(|p| c.instruments.iter().find(|i| i.id == p.inst));
+            let of = part.map(|p| p.id);
+            ui.horizontal(|ui| {
+                if let (Some(p), Some(kind)) = (part, kind) {
+                    let (area, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    ui.painter().rect_filled(area, 3.0, if p.mute { LINE } else { COLOURS[(n - 1) % 6] });
+                    ui.label(&kind.name);
+                } else {
+                    ui.label(bold("All", 15.0));
+                }
+            });
+            let usually = match (part, kind) {
+                (Some(_), _) if what_all => "Same as all".into(),
+                (Some(p), Some(k)) => format!("Usual: {}", k.styles.iter().find(|s| s.id == p.style).map_or("", |s| s.name.as_str())),
+                _ => "Each its own".to_string(),
+            };
+            let manner = if of.is_some() && how_all { "Same as all" } else { "To suit the mood" };
+            let plays = kind.map_or(&c.whole, |k| &k.styles);
+            for (how, width, usual, list) in [(false, 235.0, usually.as_str(), plays), (true, 175.0, manner, &c.hows)] {
+                let mut all = chosen.iter().map(|c| list.iter().find(|n| n.id == c.asks(of, how)));
+                let first = all.next().flatten();
+                let same = all.all(|n| n.map(|n| &n.id) == first.map(|n| &n.id));
+                let shown = if same { first.map_or(usual, |n| n.name.as_str()) } else { "Different on each" };
+                ComboBox::from_id_salt(("ask", of, how)).width(width).height(300.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+                    if ui.selectable_label(same && first.is_none(), usual).clicked() {
+                        new = Some((of, how, String::new()));
+                    }
+                    for n in list {
+                        if ui.selectable_label(same && first.is_some_and(|f| f.id == n.id), &n.name).clicked() {
+                            new = Some((of, how, n.id.clone()));
+                        }
+                    }
+                });
             }
+            ui.end_row();
         }
     });
-    if let Some(id) = new {
+    if let Some((of, how, id)) = new {
         for &i in &picked.all {
             if let Some(c) = tune.chords.get_mut(i) {
-                c.style = id.clone();
+                c.ask(of, how, &id);
             }
         }
     }
+}
+
+/// In a few words, what a chord asks for that isn't usual
+fn asked(chord: &Chord, c: &Choices) -> String {
+    let name = |list: &[Named], id: &str| list.iter().find(|n| n.id == id).map(|n| n.name.clone());
+    let mut says: Vec<_> = [name(&c.whole, &chord.style), name(&c.hows, &chord.how)].into_iter().flatten().collect();
+    if !chord.parts.is_empty() {
+        says.push(if chord.parts.len() == 1 { "1 part set".into() } else { format!("{} parts set", chord.parts.len()) });
+    }
+    says.join(", ")
 }
 
 /// The chords, and the notes under them. Returns whether a chord was picked.
@@ -815,13 +883,13 @@ fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, c: &Choices, picked: &mut Pic
             picked.click(i, keys.shift, keys.command);
             chose = true;
         }
-        let style = styles.starters.iter().find(|s| s.id == n.style);
+        let style = asked(n, styles);
         let fill = if picked.all.contains(&i) { RED } else if hit.hovered() { LINE } else { FIELD };
         paint.rect_filled(r, 4.0, fill);
-        if let Some(s) = style {
-            // Marks a chord with a style of its own
+        if !style.is_empty() {
+            // Marks a chord that asks for something of its own
             paint.hline(r.left() + 4.0..=r.right() - 4.0, r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
-            hit.on_hover_text(&s.name);
+            hit.on_hover_text(style);
         }
         if !c.ok {
             paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), egui::StrokeKind::Inside);
@@ -925,7 +993,7 @@ mod tests {
         assert_eq!((p.at, p.all.clone()), (0, [0, 2, 4].into()));
         p.click(0, false, true);
         assert_eq!((p.at, p.all.clone()), (2, [2, 4].into()));
-        let mut chords: Vec<_> = ["A", "B", "C", "D", "E"].map(|n| Chord { n: n.into(), len: 4.0, nudge: 0.0, style: String::new() }).into();
+        let mut chords: Vec<_> = ["A", "B", "C", "D", "E"].map(|n| Chord { n: n.into(), len: 4.0, ..Default::default() }).into();
         p.shift(&mut chords, true);
         assert_eq!(chords.iter().map(|c| c.n.as_str()).collect::<String>(), "ACBED");
         assert_eq!((p.at, p.all.clone()), (1, [1, 3].into()));
@@ -969,6 +1037,21 @@ mod tests {
         assert_eq!((p.id, p.style.as_str(), p.level, p.channel, p.pedal), (3, "hold", 80, 5, false));
         swap(&c, &mut p, "drums");
         assert_eq!((p.style.as_str(), p.channel), ("kit", 0));
+    }
+
+    #[test]
+    fn chords_ask_everyone_or_one_part() {
+        let mut c = Chord::default();
+        c.ask(Some(2), false, "arpUp");
+        c.ask(Some(2), true, "softShort");
+        c.ask(None, true, "sweeping");
+        assert_eq!((c.asks(Some(2), false), c.asks(Some(2), true), c.asks(None, true)), ("arpUp", "", "sweeping"), "the last word to everyone goes for everyone");
+        let back: Chord = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        c.ask(None, false, "simple");
+        assert!(c.parts.is_empty());
+        let old: Chord = serde_json::from_str(r#"{"n":"C","len":4.0,"style":"lofi"}"#).unwrap();
+        assert_eq!(old.asks(None, false), "lofi");
     }
 
     #[test]
@@ -1020,7 +1103,7 @@ mod tests {
         let plugin = crate::Midigen::default();
         let mut page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
         let mut tune = Engine::new().unwrap().start("lateNight").unwrap();
-        let chord = |n: &str, len, nudge| Chord { n: n.into(), len, nudge, style: String::new() };
+        let chord = |n: &str, len, nudge| Chord { n: n.into(), len, nudge, ..Default::default() };
         tune.beat = "pop".into();
         tune.chords = vec![chord("Dm9", 2.0, 0.0), chord("G13", 2.0, -0.25), chord("Cmaj9", 4.0, 0.125)];
         let now = || plugin.settings.sketch.lock().unwrap().clone();

@@ -26,6 +26,7 @@ export function levelAt(curve, t) {
  * notes: [{ t, d, p, v }] in ticks, sorted. opts: { inst, amount (1 is as measured), ppq, length, msPerTick(t) }.
  * ties: some notes are held on while others change, as Midigen writes them. The swells then follow how
  * much changes, and a note is slurred into whatever comes when it ends.
+ * force(t): decibels to add at a moment, for playing asked to be softer, louder or to grow.
  * Returns { notes, curve: [{ t, v }], report: { joined, breaths, strums, short } }; curve is empty
  * for instruments whose loudness is settled as each note is struck.
  */
@@ -119,7 +120,7 @@ function lengths(list, F, { length, msPerTick, ties }, report) {
   });
 }
 
-function fades(list, F, amount, { length, msPerTick, ppq, ties }, report) {
+function fades(list, F, amount, { length, msPerTick, ppq, ties, force }, report) {
   // A new shape begins when most of what's sounding is new, so a tune over a held chord doesn't pump it.
   // With ties, a chord that changes in part gets part of one
   const groups = chordsOf(list, (t) => Math.min(60 / msPerTick(t), ppq / 8));
@@ -163,7 +164,7 @@ function fades(list, F, amount, { length, msPerTick, ppq, ties }, report) {
     const points = s.rest ? F.last : F.joined;
     // The held notes share the controller, so the less that changes, the shallower the dip
     const on = s.rest ? 1 : segs[i + 1]?.turn ?? 1;
-    const want = (t) => { const x = (t - s.a) / (s.b - s.a); return (s.level + at(points, x) * deep * (s.turn + (on - s.turn) * x)) * amount; };
+    const want = (t) => { const x = (t - s.a) / (s.b - s.a); return (s.level + at(points, x) * deep * (s.turn + (on - s.turn) * x)) * amount + (force?.(t) ?? 0); };
     const ease = 0.35 * (0.3 + 0.7 * s.turn);
     const step = Math.max(1, Math.round(20 / ms));
     if (db === null) { db = want(s.a); put(curve.length ? Math.max(curve.at(-1).t + 1, s.a - Math.round(30 / ms)) : 0, toValue(db)); }
