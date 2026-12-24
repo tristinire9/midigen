@@ -3,6 +3,7 @@
 //! name, fader, pan, and whether it's selected, through PreSonus's public plug-in extensions.
 //! https://github.com/fenderdigital/presonus-plugin-extensions
 use crate::meter::Take;
+use crate::sing::Sung;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_void};
@@ -150,6 +151,8 @@ impl Link {
 pub struct Strip {
     pub id: u64,
     pub take: Mutex<Take>,
+    /// Its pitch, if it's a voice
+    pub sung: Mutex<Sung>,
     /// Goes up with everything heard
     pub rev: AtomicU64,
     pub info: Mutex<Info>,
@@ -171,7 +174,7 @@ impl Strip {
     pub fn new() -> Arc<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let strip = Arc::new(Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed), take: Mutex::default(), rev: AtomicU64::new(0), info: Mutex::default(), notes: Arc::default(), link: Mutex::new(None),
+            id: NEXT.fetch_add(1, Ordering::Relaxed), take: Mutex::default(), sung: Mutex::default(), rev: AtomicU64::new(0), info: Mutex::default(), notes: Arc::default(), link: Mutex::new(None),
         });
         STRIPS.lock().unwrap().push(Arc::downgrade(&strip));
         NEWEST.with(|n| *n.borrow_mut() = Some(Arc::downgrade(&strip)));
@@ -214,6 +217,7 @@ impl Strip {
 
     pub fn forget(&self) {
         self.take.lock().unwrap().slices.clear();
+        self.sung.lock().unwrap().list.clear();
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
 }

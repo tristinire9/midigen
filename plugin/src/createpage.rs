@@ -1,14 +1,16 @@
 //! The Create page: chords into parts, played in time with the song.
 use crate::Settings;
 use crate::advice::Named;
-use crate::brain::{Job, Shared};
-use crate::create::{Chord, Choices, Made, Player, Sketch, Tune};
+use crate::brain::{Job, Shared, Voice};
+use crate::create::{Chord, Choices, Made, Player, Sketch, Tune, Vocal};
+use crate::desk;
 use crate::mixpage::{BAR, choose, soft};
 use crate::edit::Edit;
 use crate::song::Part;
-use crate::window::{FIELD, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
+use crate::window::{FIELD, GREEN, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
 use crossbeam::channel::Sender;
-use egui::{self, Align, Align2, Color32, ComboBox, FontFamily, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Vec2, pos2};
+use egui::scroll_area::{DragScroll, ScrollSource};
+use egui::{self, Align, Align2, Color32, ComboBox, CursorIcon, FontFamily, FontId, Label, Layout, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Vec2, pos2};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -29,15 +31,23 @@ const SENDS: [(&str, &str); 2] = [("cc", "Pedal data"), ("notes", "Longer notes 
 // it another box, and what's being typed would be lost.
 const TEXT: &str = "chords";
 
+/// The least width of a quarter note, in points. A song too long for the window at that scrolls
+/// sideways, so a bar's chord always has room for its name.
+const FARTHEST: f32 = 18.0;
+const CLOSEST: f32 = 240.0;
+/// Height of the row of chords
+const ROW: f32 = 30.0;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Chords,
     Parts,
+    Vocal,
     Feel,
     Pedal,
     Song,
 }
-const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
+const TABS: [(Tab, &str); 6] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Vocal, "Vocal"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
 
 /// The selected chords. There's always at least one.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +111,56 @@ impl Picked {
     }
 }
 
+/// A chord whose end is being dragged
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pull {
+    i: usize,
+    /// Where the mouse went down, and points to a quarter note then
+    from: f32,
+    scale: f32,
+    /// Its length then, and what it's been dragged to, in quarter notes
+    was: f64,
+    len: f64,
+}
+
+impl Pull {
+    /// Goes by steps of half a beat, and never to nothing
+    fn to(&mut self, x: f32, unit: f64) {
+        let step = (unit / 2.0).max(0.25);
+        self.len = (((self.was + ((x - self.from) / self.scale) as f64) / step).round() * step).clamp(step, 64.0);
+    }
+}
+
+/// Something the user did in the picture
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Touch {
+    Click(usize),
+    Length(usize, f64),
+}
+
+/// The picture above the tabs
+struct View {
+    /// How much closer than fitting the window, or as far as it goes. 1 is no closer.
+    closer: f32,
+    /// Points to a quarter note, and how far along it is
+    zoom: f32,
+    along: f32,
+    head: f64,
+    pull: Option<Pull>,
+    /// One just let go of, shown until the music has been made again, and how long that was then
+    settling: Option<(Pull, i32, Instant)>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { closer: 1.0, zoom: FARTHEST, along: 0.0, head: -1.0, pull: None, settling: None }
+    }
+}
+
 pub struct CreatePage {
+    view: View,
+    /// Ideas for chords to go with the vocal so far
+    shuffles: u32,
     settings: Arc<Settings>,
     shared: Arc<Shared>,
     jobs: Sender<Job>,
@@ -220,7 +279,7 @@ fn chords_before(text: &str, cursor: usize) -> usize {
 
 impl CreatePage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
-        Self { settings, shared, jobs, tab: Tab::Chords, asked: false, picked: Picked::default(), first: false, cursor: None, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, last_picked: Picked::default(), at: None }
+        Self { view: View::default(), shuffles: 0, settings, shared, jobs, tab: Tab::Chords, asked: false, picked: Picked::default(), first: false, cursor: None, open: None, typed: None, takes: 0, past: vec![], future: vec![], last: None, last_picked: Picked::default(), at: None }
     }
 
     /// Notices changes, whoever made them, so they can be undone. One drag of a slider is one step.
@@ -348,8 +407,19 @@ impl CreatePage {
             let start = (s.bar - 1).max(0) * self.shared.bar();
             let now = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) * 960.0 - start as f64;
             let head = (s.plays && now >= 0.0 && now < m.whole as f64).then(|| now % m.length.max(1) as f64);
-            if stage(ui, tune, m, &c, &mut self.picked, head) {
-                self.first = false;
+            let over = s.vocal.as_ref().map(|v| (v, start));
+            match self.view.stage(ui, tune, m, &c, &self.picked, head, over) {
+                Some(Touch::Click(i)) => {
+                    let keys = ui.input(|i| i.modifiers);
+                    self.picked.click(i, keys.shift, keys.command);
+                    self.first = false;
+                }
+                Some(Touch::Length(i, len)) => {
+                    tune.chords[i].len = len;
+                    self.picked = Picked::from(i, 1);
+                    self.first = false;
+                }
+                None => {}
             }
         }
         ui.horizontal(|ui| {
@@ -357,6 +427,12 @@ impl CreatePage {
             tabs(ui, &mut self.tab, &TABS);
             if let Some(m) = &made {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (name, by, hint) in [("+", 1.5, "Closer"), ("−", 1.0 / 1.5, "Further away")] {
+                        if ui.add(egui::Button::new(bold(name, 15.0)).min_size(Vec2::new(34.0, 32.0))).on_hover_text(hint).clicked() {
+                            self.view.zoom_by(by, ui.max_rect().width());
+                        }
+                    }
+                    ui.add_space(6.0);
                     let bar = 3840 * m.meter.0 / m.meter.1.max(1);
                     let n = plain(m.length as f64 / bar as f64);
                     soft(ui, format!("{}, {n} bar{}", m.key, if n == "1" { "" } else { "s" }));
@@ -365,8 +441,12 @@ impl CreatePage {
         });
         ScrollArea::vertical().id_salt("create").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - BAR);
-            if !says.is_empty() {
-                ui.add(Label::new(RichText::new(&says).color(if says.starts_with("Saved") || says.starts_with("Read") { SOFT } else { PINK })).wrap());
+            let told = |ui: &mut egui::Ui| if !says.is_empty() {
+                ui.add(Label::new(RichText::new(&says).color(if ["Saved", "Read", "Changed", "The chords already"].iter().any(|x| says.starts_with(x)) { SOFT } else { PINK })).wrap());
+            };
+            // Under the buttons on the Vocal tab, so they stay put to be clicked again
+            if self.tab != Tab::Vocal {
+                told(ui);
             }
             match self.tab {
                 Tab::Chords => self.chords(ui, tune, &c, made.as_deref()),
@@ -376,6 +456,7 @@ impl CreatePage {
                         back = Some(Page::Edit);
                     }
                 }
+                Tab::Vocal => self.vocal(ui, tune.chords.len(), &mut s.vocal, made.as_deref(), told),
                 Tab::Feel => feel(ui, tune, &c),
                 Tab::Pedal => pedal(ui, tune, &c, made.as_deref()),
                 Tab::Song => song(ui, tune, &mut s.bar, &mut s.repeat, &self.shared, made.as_deref()),
@@ -536,6 +617,66 @@ impl CreatePage {
                 ui.label(RichText::new("Can’t read it, so it’s silent").color(PINK));
             }
         });
+    }
+
+    /// The Vocal tab: what's sung, and making the song go with it
+    fn vocal(&mut self, ui: &mut egui::Ui, chords: usize, now: &mut Option<Vocal>, made: Option<&Made>, told: impl Fn(&mut egui::Ui)) {
+        // Whatever could be a voice: sound from tracks with Midigen Mix, and parts that came as MIDI
+        let mut from: Vec<(String, Voice)> = desk::strips().into_iter().filter(|s| !s.is_main()).map(|s| (s.name(), Voice::Sound(s))).collect();
+        from.extend(self.settings.song.lock().unwrap().parts.iter().filter(|p| p.inst != "drums").map(|p| (p.name.clone(), Voice::Midi(p.channel))));
+        let name = now.as_ref().map(|v| v.name.clone());
+        let ask = |v: Option<Voice>| _ = self.jobs.send(Job::Vocal(v));
+        ui.horizontal(|ui| {
+            ui.label("Go with");
+            ComboBox::from_id_salt("vocal").width(210.0).height(260.0).truncate().selected_text(name.as_deref().unwrap_or("No vocal")).show_ui(ui, |ui| {
+                if ui.selectable_label(name.is_none(), "No vocal").clicked() && name.is_some() {
+                    ask(None);
+                }
+                for (n, v) in &from {
+                    if ui.selectable_label(name.as_ref() == Some(n), n).clicked() {
+                        ask(Some(v.clone()));
+                    }
+                }
+            });
+            if let Some(v) = name.as_ref().and_then(|n| from.iter().find(|f| f.0 == *n)) && ui.button("Read it again").on_hover_text("After you’ve played it through again").clicked() {
+                ask(Some(v.1.clone()));
+            }
+        });
+        let Some(v) = now else {
+            soft(ui, if from.is_empty() {
+                "Put the Midigen Mix effect on your vocal track, play the song through once, then pick the track here. A melody works as MIDI too: set its track’s output to Midigen and play it."
+            } else {
+                "Pick the vocal once you’ve played the song through. The chords and parts can then be fitted around what’s sung."
+            });
+            told(ui);
+            return;
+        };
+        soft(ui, &v.says);
+        if v.notes.is_empty() {
+            told(ui);
+            return;
+        }
+        let rubs = made.map_or(0, |m| m.chords.iter().filter(|c| c.rubs).count());
+        ui.label(match rubs {
+            0 => RichText::new("None of the chords clash with it.").color(GREEN),
+            1 => RichText::new("1 chord clashes with it, marked in the picture.").color(PINK),
+            n => RichText::new(format!("{n} chords clash with it, marked in the picture.")).color(PINK),
+        });
+        let several = self.picked.all.len() > 1;
+        let picked: Vec<usize> = if several { self.picked.all.iter().copied().collect() } else { vec![] };
+        ui.horizontal(|ui| {
+            if ui.add_enabled(rubs > 0, egui::Button::new("Fix clashes")).on_hover_text("Changes only the chords that clash").clicked() {
+                let _ = self.jobs.send(Job::FitVocal(picked.clone(), 0));
+            }
+            if ui.button("Shuffle chords").on_hover_text("New chords that go with the vocal. Click again for another idea.").clicked() {
+                self.shuffles = self.shuffles % 9999 + 1;
+                let _ = self.jobs.send(Job::FitVocal(picked, self.shuffles));
+            }
+            soft(ui, if several && self.picked.all.len() < chords { "Only the selected chords change." } else { "Undo brings the old ones back." });
+        });
+        told(ui);
+        ui.checkbox(&mut v.room, "Leave room for the vocal").on_hover_text("The bass and drums stay as they are.");
+        soft(ui, "Parts move off notes that clash with it, play softer under it, and save their busy bits for the gaps.");
     }
 
     fn parts(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, start: i32) -> bool {
@@ -774,85 +915,403 @@ fn style_box(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
     }
 }
 
-/// The chords, and the notes under them. Returns whether a chord was picked.
-fn stage(ui: &mut egui::Ui, tune: &Tune, m: &Made, c: &Choices, picked: &mut Picked, head: Option<f64>) -> bool {
-    let mut chose = false;
-    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 158.0 + crate::window::spare() * 0.5), Sense::hover());
-    let paint = ui.painter().with_clip_rect(area);
-    let scale = area.width() / m.length.max(1) as f32;
-    let x = |t: i32| area.left() + t as f32 * scale;
-    let styles = c;
-    for (i, (c, n)) in m.chords.iter().zip(&tune.chords).enumerate() {
-        let r = Rect::from_min_max(pos2(x(c.from), area.top()), pos2((x(c.to) - 2.0).max(x(c.from) + 1.0), area.top() + 30.0));
-        let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
-        if hit.clicked() {
-            let keys = ui.input(|i| i.modifiers);
-            picked.click(i, keys.shift, keys.command);
-            chose = true;
-        }
-        let style = styles.starters.iter().find(|s| s.id == n.style);
-        let fill = if picked.all.contains(&i) { RED } else if hit.hovered() { LINE } else { FIELD };
-        paint.rect_filled(r, 4.0, fill);
-        if let Some(s) = style {
-            // Marks a chord with a style of its own
-            paint.hline(r.left() + 4.0..=r.right() - 4.0, r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
-            hit.on_hover_text(&s.name);
-        }
-        if !c.ok {
-            paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), egui::StrokeKind::Inside);
-        }
-        paint.with_clip_rect(r.shrink(2.0)).text(r.left_center() + Vec2::new(7.0, 0.0), Align2::LEFT_CENTER, &n.n, FontId::new(15.0, FontFamily::Name("bold".into())), if c.ok { INK } else { PINK });
+impl View {
+    /// Goes closer or further, keeping the middle where it is
+    fn zoom_by(&mut self, by: f32, wide: f32) {
+        let was = self.zoom;
+        let least = was / self.closer;
+        self.closer = (self.closer * by).clamp(1.0, (CLOSEST / least).max(1.0));
+        self.zoom = least * self.closer;
+        self.along = (self.along + wide / 2.0) * self.zoom / was - wide / 2.0;
     }
-    let live = || m.parts.iter().enumerate().filter(|(_, p)| !p.mute);
-    let tuned = || live().filter(|(_, p)| !p.drums);
-    let once = |n: &&[i32; 4]| n[0] < m.length;
-    let all = || tuned().flat_map(|(_, p)| p.notes.iter().filter(once).map(|n| n[2]));
-    let (lo, hi) = (all().min().unwrap_or(48) - 1, all().max().unwrap_or(72) + 1);
-    let drums = live().any(|(_, p)| p.drums);
-    let feet = tuned().find(|(_, p)| !p.feet.is_empty());
-    let floor = area.bottom() - if feet.is_some() { 16.0 } else { 0.0 };
-    let roll = Rect::from_min_max(pos2(area.left(), area.top() + 35.0), pos2(area.right(), floor - if drums { 26.0 } else { 0.0 }));
-    let bar = (3840 * m.meter.0 / m.meter.1.max(1)).max(1);
-    for t in (0..m.length).step_by(bar as usize) {
-        paint.vline(x(t), roll.top()..=floor, Stroke::new(1.0, LINE));
-    }
-    let row = roll.height() / (hi - lo + 1).max(24) as f32;
-    let bright = |i: usize, v: i32| COLOURS[i % 6].gamma_multiply(0.4 + 0.6 * v as f32 / 127.0);
-    for (i, p) in live() {
-        for n in p.notes.iter().filter(once) {
-            let (from, to) = (x(n[0]), x(n[0] + n[1]).max(x(n[0]) + 2.0));
-            let r = if p.drums {
-                let at = [51, 46, 42, 44, 39, 38, 37, 36].iter().position(|k| *k == n[2]).unwrap_or(0) as f32;
-                Rect::from_min_size(pos2(from, roll.bottom() + 2.0 + at * 2.9), Vec2::new(3.0, 2.6))
-            } else {
-                let y = roll.top() + (hi - n[2]) as f32 * row;
-                Rect::from_min_max(pos2(from, y), pos2(to, y + (row - 0.5).max(3.0)))
-            };
-            paint.rect_filled(r, 1.0, bright(i, n[3]));
+
+    /// The chords, and the notes under them. `over` is a vocal, and the tick the sketch starts at.
+    #[allow(clippy::too_many_arguments)]
+    fn stage(&mut self, ui: &mut egui::Ui, tune: &Tune, m: &Made, c: &Choices, picked: &Picked, head: Option<f64>, over: Option<(&Vocal, i32)>) -> Option<Touch> {
+        let tall = 158.0 + crate::window::spare() * 0.5;
+        let wide = ui.available_width();
+        let beats = m.length.max(1) as f32 / 960.0;
+        // A short song fills the width. A long one stops shrinking, and scrolls.
+        let least = (wide / beats).max(FARTHEST);
+        let box_ = Rect::from_min_size(ui.cursor().min, Vec2::new(wide, tall));
+        let pinch = ui.input(|i| if i.pointer.hover_pos().is_some_and(|p| box_.contains(p)) { i.zoom_delta() } else { 1.0 });
+        if pinch != 1.0 {
+            self.zoom_by(pinch, wide);
         }
-    }
-    if let Some((_, p)) = feet {
-        // One foot: every pedalled part moves together, so one lane shows them all
-        let mut down = None;
-        for &[t, d] in p.feet.iter() {
-            if d == 1 {
-                down = Some(t);
-            } else if let Some(from) = down.take().filter(|f| *f < m.length) {
-                paint.rect_filled(Rect::from_min_max(pos2(x(from), floor + 3.0), pos2(x(t), area.bottom())), 2.0, SOFT);
+        self.zoom = (least * self.closer).min(CLOSEST.max(least));
+        // The scale holds still while a chord is being dragged
+        let zoom = self.pull.map_or(self.zoom, |p| p.scale);
+        let scale = zoom / 960.0;
+        let unit = c.beats.iter().find(|b| b.id == tune.beat).map_or(1.0, |b| b.unit);
+        self.settling = self.settling.filter(|(_, was, at)| *was == m.length && at.elapsed() < Duration::from_secs(2));
+        let settling = self.settling.map(|x| x.0);
+        // While a chord's end is dragged, it and all after it show where they would go
+        let shift = |p: Option<Pull>| p.map_or((usize::MAX, 0), |p| (p.i, ((p.len - p.was) * 960.0).round() as i32));
+        let whole = (m.length + shift(self.pull.or(settling)).1.max(0)) as f32 * scale;
+        if let Some(t) = head.filter(|t| *t != self.head) {
+            // Keeps up with the song as it plays
+            self.head = t;
+            let at = t as f32 * scale;
+            if self.pull.is_none() && !(self.along..self.along + wide * 0.85).contains(&at) {
+                self.along = at - 30.0;
             }
         }
-        paint.text(pos2(area.left() + 6.0, floor + 10.0), Align2::LEFT_CENTER, "Pedal", FontId::proportional(11.0), Color32::from_rgb(0x17, 0x14, 0x16));
+        self.along = self.along.clamp(0.0, (whole - wide).max(0.0));
+        let bar_room = if whole > wide + 1.0 { 12.0 } else { 0.0 };
+        let pull = &mut self.pull;
+        let (mut touch, mut held) = (None, None);
+        let shown = ui.scope(|ui| {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            let from = ScrollSource { drag: DragScroll::Never, ..ScrollSource::ALL };
+            ScrollArea::horizontal().id_salt("made").max_height(tall).auto_shrink(false).scroll_source(from).horizontal_scroll_offset(self.along).show(ui, |ui| {
+                let (area, _) = ui.allocate_exact_size(Vec2::new(whole.max(wide), tall - bar_room), Sense::hover());
+                let sight = ui.clip_rect();
+                let paint = ui.painter().with_clip_rect(sight.intersect(area));
+                let seen = |a: f32, b: f32| b >= sight.left() && a <= sight.right();
+                let x = |t: i32| area.left() + t as f32 * scale;
+                let bold_font = |size| FontId::new(size, FontFamily::Name("bold".into()));
+
+                // The notes
+                let live = || m.parts.iter().enumerate().filter(|(_, p)| !p.mute);
+                let tuned = || live().filter(|(_, p)| !p.drums);
+                let once = |n: &&[i32; 4]| n[0] < m.length;
+                let sung: Vec<[i32; 4]> = over.map_or(vec![], |(v, start)| v.notes.iter().map(|n| [n[0] - start, n[1], n[2], n[3]]).filter(|n| n[0] + n[1] > 0 && n[0] < m.length).collect());
+                let all = || tuned().flat_map(|(_, p)| p.notes.iter().filter(once).map(|n| n[2])).chain(sung.iter().map(|n| n[2]));
+                let (lo, hi) = (all().min().unwrap_or(48) - 1, all().max().unwrap_or(72) + 1);
+                let drums = live().any(|(_, p)| p.drums);
+                let feet = tuned().find(|(_, p)| !p.feet.is_empty());
+                let floor = area.bottom() - if feet.is_some() { 16.0 } else { 0.0 };
+                let roll = Rect::from_min_max(pos2(area.left(), area.top() + ROW + 5.0), pos2(area.right(), floor - if drums { 26.0 } else { 0.0 }));
+                let bar = (3840 * m.meter.0 / m.meter.1.max(1)).max(1);
+                for t in (0..m.length).step_by(bar as usize) {
+                    paint.vline(x(t), roll.top()..=floor, Stroke::new(1.0, LINE));
+                }
+                let row = roll.height() / (hi - lo + 1).max(24) as f32;
+                let bright = |i: usize, v: i32| COLOURS[i % 6].gamma_multiply(0.4 + 0.6 * v as f32 / 127.0);
+                for (i, p) in live() {
+                    for n in p.notes.iter().filter(once) {
+                        let (from, to) = (x(n[0]), x(n[0] + n[1]).max(x(n[0]) + 2.0));
+                        if !seen(from, to) {
+                            continue;
+                        }
+                        let r = if p.drums {
+                            let at = [51, 46, 42, 44, 39, 38, 37, 41, 36].iter().position(|k| *k == n[2]).unwrap_or(0) as f32;
+                            Rect::from_min_size(pos2(from, roll.bottom() + 1.0 + at * 2.7), Vec2::new(3.0, 2.4))
+                        } else {
+                            let y = roll.top() + (hi - n[2]) as f32 * row;
+                            Rect::from_min_max(pos2(from, y), pos2(to, y + (row - 0.5).max(3.0)))
+                        };
+                        paint.rect_filled(r, 1.0, bright(i, n[3]));
+                    }
+                }
+                // The voice goes on top, in white
+                for n in &sung {
+                    let y = roll.top() + (hi - n[2]) as f32 * row;
+                    paint.rect_filled(Rect::from_min_max(pos2(x(n[0]), y - 0.5), pos2(x(n[0] + n[1]).max(x(n[0]) + 2.0), y + (row - 0.5).max(3.0) + 0.5)), 2.0, INK);
+                }
+                if let Some((_, p)) = feet {
+                    // One foot: every pedalled part moves together, so one lane shows them all
+                    let mut down = None;
+                    for &[t, d] in p.feet.iter() {
+                        if d == 1 {
+                            down = Some(t);
+                        } else if let Some(from) = down.take().filter(|f| *f < m.length) {
+                            paint.rect_filled(Rect::from_min_max(pos2(x(from), floor + 3.0), pos2(x(t), area.bottom())), 2.0, SOFT);
+                        }
+                    }
+                    paint.text(pos2(area.left().max(sight.left()) + 6.0, floor + 10.0), Align2::LEFT_CENTER, "Pedal", FontId::proportional(11.0), Color32::from_rgb(0x17, 0x14, 0x16));
+                }
+
+                // The chords
+                let (at, by) = shift(pull.or(settling));
+                let spots: Vec<Rect> = m.chords.iter().zip(&tune.chords).enumerate().map(|(i, (c, _))| {
+                    let (from, to) = (c.from + if i > at { by } else { 0 }, c.to + if i >= at { by } else { 0 });
+                    Rect::from_min_max(pos2(x(from), area.top()), pos2((x(to) - 2.0).max(x(from) + 1.0), area.top() + ROW))
+                }).collect();
+                for (i, (c_, n)) in m.chords.iter().zip(&tune.chords).enumerate() {
+                    let r = spots[i];
+                    if !seen(r.left(), r.right()) {
+                        continue;
+                    }
+                    let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
+                    if hit.clicked() {
+                        touch = Some(Touch::Click(i));
+                    }
+                    let style = c.starters.iter().find(|s| s.id == n.style);
+                    let on = picked.all.contains(&i);
+                    paint.rect_filled(r, 4.0, if on { RED } else if hit.hovered() { LINE } else { FIELD });
+                    if style.is_some() {
+                        // Marks a chord with a style of its own
+                        paint.hline(r.left() + 3.0..=(r.right() - 3.0).max(r.left() + 3.0), r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
+                    }
+                    if c_.rubs {
+                        paint.hline(r.left() + 3.0..=(r.right() - 3.0).max(r.left() + 3.0), r.top() + 3.0, Stroke::new(3.0, PINK));
+                    }
+                    if !c_.ok {
+                        paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), egui::StrokeKind::Inside);
+                    }
+                    if r.width() > 14.0 {
+                        let small = r.width() < 40.0;
+                        // Kept in sight along with a chord that starts before it
+                        let left = r.left().max(sight.left().min(r.right() - 40.0)) + if small { 3.0 } else { 7.0 };
+                        paint.with_clip_rect(r.shrink(1.0).intersect(sight)).text(pos2(left, r.center().y), Align2::LEFT_CENTER, &n.n, bold_font(if small { 12.0 } else { 15.0 }), if c_.ok { INK } else { PINK });
+                    }
+                    let mut tip = vec![];
+                    if r.width() < 76.0 {
+                        tip.push(n.n.as_str());
+                    }
+                    tip.extend(style.map(|s| s.name.as_str()));
+                    if c_.rubs {
+                        tip.push("Clashes with the vocal");
+                    }
+                    if !tip.is_empty() {
+                        hit.on_hover_text(tip.join("\n"));
+                    }
+                }
+                // Their ends, on top, to drag. They reach a little into the next chord, more so when there's little room.
+                for (i, r) in spots.iter().enumerate() {
+                    let mine = pull.is_some_and(|p| p.i == i);
+                    if !mine && !seen(r.left(), r.right() + 4.0) {
+                        continue;
+                    }
+                    let zone = Rect::from_min_max(pos2(r.right() - (r.width() * 0.4).clamp(2.0, 8.0), r.top()), pos2(r.right() + 4.0, r.bottom()));
+                    let hit = ui.interact(zone, ui.scope_id().with(("end", i)), Sense::drag()).on_hover_text("Drag to change its length");
+                    let now = hit.hovered() || mine;
+                    if now {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        paint.vline(r.right() + 1.0, area.top()..=roll.bottom(), Stroke::new(1.5, INK));
+                    } else if r.width() > 24.0 {
+                        // A little grip, so it can be found
+                        paint.vline(r.right() - 4.0, r.top() + 10.0..=r.bottom() - 10.0, Stroke::new(1.5, if picked.all.contains(&i) { INK } else { SOFT.gamma_multiply(0.7) }));
+                    }
+                    if hit.drag_started() && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                        *pull = Some(Pull { i, from: p.x, scale: zoom, was: tune.chords[i].len, len: tune.chords[i].len });
+                    }
+                    if let Some(p) = pull.as_mut().filter(|p| p.i == i) {
+                        if let Some(to) = hit.interact_pointer_pos() {
+                            p.to(to.x, unit);
+                        }
+                        let n = plain(p.len / unit);
+                        let text = format!("{n} {}{}", if unit == 0.5 { "eighth" } else { "beat" }, if n == "1" { "" } else { "s" });
+                        let spot = paint.layout_no_wrap(text, bold_font(13.0), INK);
+                        let place = Rect::from_min_size(pos2((r.right() + 8.0).min(sight.right() - spot.size().x - 14.0), r.bottom() + 6.0), spot.size() + Vec2::new(12.0, 6.0));
+                        paint.rect_filled(place, 4.0, LINE);
+                        paint.galley(place.min + Vec2::new(6.0, 3.0), spot, INK);
+                        if hit.drag_stopped() {
+                            if p.len != p.was {
+                                held = Some(*p);
+                                touch = Some(Touch::Length(i, p.len));
+                            }
+                            *pull = None;
+                        }
+                    }
+                }
+                if let Some(t) = head {
+                    paint.vline(area.left() + t as f32 * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
+                }
+            })
+        });
+        self.along = shown.inner.state.clamped_offset().x;
+        if let (Some(Touch::Length(..)), Some(p)) = (touch, held) {
+            self.settling = Some((p, m.length, Instant::now()));
+        }
+        // Chords that went meanwhile, or a button let go outside the window
+        if !ui.input(|i| i.pointer.any_down()) || self.pull.is_some_and(|p| p.i >= tune.chords.len()) {
+            self.pull = None;
+        }
+        touch
     }
-    if let Some(t) = head {
-        paint.vline(area.left() + t as f32 * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
-    }
-    chose
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::Engine;
+
+    /// A page with a sketch, drawn at the size the window opens at
+    struct Desk {
+        plugin: crate::Midigen,
+        page: CreatePage,
+        ctx: egui::Context,
+        time: f64,
+    }
+    impl Desk {
+        fn new(change: impl Fn(&mut Sketch)) -> Self {
+            let plugin = crate::Midigen::default();
+            let page = CreatePage::new(plugin.settings.clone(), plugin.shared.clone(), plugin.jobs.clone());
+            {
+                let mut s = plugin.settings.sketch.lock().unwrap();
+                s.tune = Some(Engine::new().unwrap().start("lateNight").unwrap());
+                change(&mut s);
+                s.touch();
+            }
+            let ctx = egui::Context::default();
+            crate::window::style(&ctx);
+            let mut d = Self { plugin, page, ctx, time: 0.0 };
+            d.settle();
+            d.draw(vec![]);
+            d
+        }
+        fn tune(&self) -> Tune {
+            self.plugin.settings.sketch.lock().unwrap().tune.clone().unwrap()
+        }
+        /// Waits until the music is what the chords say
+        fn settle(&self) {
+            let end = Instant::now() + Duration::from_secs(15);
+            let whole: f64 = self.tune().chords.iter().map(|c| c.len * 960.0).sum();
+            while self.plugin.shared.view.lock().unwrap().made.as_ref().is_none_or(|m| m.length as f64 != whole.round()) {
+                assert!(Instant::now() < end, "nothing was made");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        fn draw(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(760.0, 540.0))), time: Some(self.time), events, ..Default::default() };
+            self.ctx.run_ui(input, |ui| { self.page.ui(ui); }).textures_delta.clear();
+        }
+        /// The height of the row of chords: where a click picks the first one
+        fn row(&mut self) -> f32 {
+            for y in (60..160).step_by(4).map(|y| y as f32) {
+                self.page.picked = Picked::from(1, 1);
+                self.press(pos2(20.0, y), true);
+                self.press(pos2(20.0, y), false);
+                if self.page.picked == Picked::from(0, 1) {
+                    return y + 10.0;
+                }
+            }
+            panic!("no chord could be clicked");
+        }
+        fn press(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.draw(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        fn drag(&mut self, from: egui::Pos2, by: f32) {
+            self.draw(vec![egui::Event::PointerMoved(from)]);
+            self.press(from, true);
+            for k in 1..=4 {
+                self.draw(vec![egui::Event::PointerMoved(from + Vec2::new(by * k as f32 / 4.0, 0.0))]);
+            }
+            self.press(from + Vec2::new(by, 0.0), false);
+            self.draw(vec![]);
+        }
+    }
+
+    #[test]
+    fn dragging_the_end_of_a_chord_changes_its_length() {
+        let mut d = Desk::new(|_| {});
+        let y = d.row();
+        let was = d.tune();
+        // Eight bars across the window
+        let beat = d.page.view.zoom;
+        assert!(beat > FARTHEST, "a short song fills the window");
+        let end = |lens: f32, beat: f32| lens * beat - 3.0;
+        // The third chord, from four beats to half a beat
+        d.drag(pos2(end(12.0, beat), y), -3.5 * beat);
+        let now = d.tune();
+        assert_eq!(now.chords[2].len, 0.5);
+        assert_eq!(d.page.picked, Picked::from(2, 1));
+        let others = |t: &Tune| t.chords.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, c)| c.clone()).collect::<Vec<_>>();
+        assert_eq!(others(&now), others(&was), "the rest keep their lengths");
+        // And out again, from as short as that
+        d.settle();
+        d.draw(vec![]);
+        d.draw(vec![]);
+        let beat = d.page.view.zoom;
+        d.drag(pos2(end(8.5, beat), y), 1.5 * beat);
+        assert_eq!(d.tune().chords[2].len, 2.0);
+        // Never to nothing, and one drag is one step to undo
+        d.settle();
+        d.draw(vec![]);
+        d.draw(vec![]);
+        let beat = d.page.view.zoom;
+        d.page.at = None;
+        let steps = d.page.past.len();
+        d.drag(pos2(end(4.0, beat), y), -30.0 * beat);
+        assert_eq!(d.tune().chords[0].len, 0.5);
+        assert_eq!(d.page.past.len(), steps + 1);
+        d.page.step(true);
+        assert_eq!(d.tune().chords[0].len, 4.0);
+    }
+
+    #[test]
+    fn a_long_song_scrolls_instead_of_shrinking() {
+        let mut d = Desk::new(|s| {
+            let t = s.tune.as_mut().unwrap();
+            t.chords = t.chords.iter().cycle().take(36).cloned().collect();
+        });
+        assert_eq!(d.page.view.zoom, FARTHEST);
+        let whole = 36.0 * 4.0 * FARTHEST;
+        // Zooming goes closer, and no further out than this
+        d.page.view.zoom_by(1.5, 700.0);
+        d.draw(vec![]);
+        assert_eq!(d.page.view.zoom, FARTHEST * 1.5);
+        d.page.view.zoom_by(0.1, 700.0);
+        d.draw(vec![]);
+        assert_eq!(d.page.view.zoom, FARTHEST);
+        // A song that grows shrinks to that first, wherever it was
+        let mut grown = Desk::new(|s| s.tune.as_mut().unwrap().chords.truncate(2));
+        assert!(grown.page.view.zoom > 80.0);
+        {
+            let mut s = grown.plugin.settings.sketch.lock().unwrap();
+            s.tune = Some(d.tune());
+            s.touch();
+        }
+        grown.settle();
+        grown.draw(vec![]);
+        assert_eq!(grown.page.view.zoom, FARTHEST);
+        // The picture follows the song as it plays
+        d.page.view.along = 0.0;
+        d.plugin.shared.beat.store(130f64.to_bits(), Ordering::Relaxed);
+        d.draw(vec![]);
+        d.draw(vec![]);
+        let along = d.page.view.along;
+        assert!(along > 0.0 && (along..along + 760.0).contains(&(130.0 * FARTHEST)) && along <= whole, "{along}");
+        // And stays where it's put once it stops
+        d.page.view.along = 0.0;
+        d.draw(vec![]);
+        assert_eq!(d.page.view.along, 0.0);
+    }
+
+    #[test]
+    fn a_melody_can_be_gone_with() {
+        let mut d = Desk::new(|s| s.bar = 2);
+        let line = |p: i32, i: i32| [3840 + i * 3840, 3600, p, 90];
+        {
+            // F over Dm9, C over G13 and F over Cmaj9: the last clashes
+            let mut song = d.plugin.settings.song.lock().unwrap();
+            song.put(Part { name: "Tune".into(), inst: "lead".into(), notes: vec![line(65, 0), line(62, 1), line(65, 2)], ..Part::new(4) }, 100.0);
+        }
+        let until = |d: &mut Desk, what: &str, ok: &dyn Fn(&Sketch, &Made) -> bool| {
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                d.draw(vec![]);
+                let (s, m) = (d.plugin.settings.sketch.lock().unwrap().clone(), d.plugin.shared.view.lock().unwrap().made.clone().unwrap());
+                if ok(&s, &m) {
+                    return (s, m);
+                }
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let was = d.plugin.shared.view.lock().unwrap().made.clone().unwrap();
+        d.page.tab = Tab::Vocal;
+        d.page.jobs.send(Job::Vocal(Some(Voice::Midi(4)))).unwrap();
+        let (s, m) = until(&mut d, "it's heard, and the clash is found", &|s, m| s.vocal.is_some() && m.chords.iter().any(|c| c.rubs));
+        assert_eq!(s.vocal.as_ref().unwrap().says, "Heard 3 notes, from D4 to F4.");
+        assert!(s.vocal.unwrap().room);
+        assert_eq!(m.chords.iter().map(|c| c.rubs).collect::<Vec<_>>()[..4], [false, false, true, false]);
+        assert_ne!(m.parts[0].notes, was.parts[0].notes, "room is left for it");
+        assert_eq!(m.parts[1].notes, was.parts[1].notes, "the bass stays");
+        d.page.jobs.send(Job::FitVocal(vec![], 0)).unwrap();
+        let before = d.tune();
+        let (s, _) = until(&mut d, "the clash is fixed", &|_, m| m.chords.iter().all(|c| !c.rubs));
+        let now = s.tune.unwrap();
+        assert_eq!(now.chords.iter().zip(&before.chords).filter(|(a, b)| a != b).count(), 1);
+        // It's saved with the song, and can be let go of
+        let s = d.plugin.settings.sketch.lock().unwrap().clone();
+        assert!(serde_json::from_str::<Sketch>(&serde_json::to_string(&s).unwrap()).unwrap().same(&s));
+        d.page.jobs.send(Job::Vocal(None)).unwrap();
+        until(&mut d, "it's let go", &|s, _| s.vocal.is_none());
+    }
 
     #[test]
     fn typing_goes_on_when_a_message_appears() {

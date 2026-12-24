@@ -21,7 +21,7 @@ Midigen opens on a menu. Each thing it does has a page of its own, and **Menu** 
 ## Create
 
 - Type chords (`Dm9 | G13 | Cmaj9 Am7`) or click them in where the text cursor is. For a chord over another bass note, type it (`G/F#`) or pick the **Bass note** of the selected chord. **Suggest some** adds chords after the selected one that suit your progression and lead into what comes next. Undo and click again for another idea.
-- Select a chord, or several with Shift or Ctrl (Cmd on Mac), and pick a **Style** to have only those played like a lo-fi loop, a bossa trio and so on. The chords, tempo and swing stay as they are.
+- Select a chord, or several with Shift or Ctrl (Cmd on Mac), and pick a **Style** to have only those played like a film score, a lo-fi loop, a jazz trio and so on. The chords, tempo and swing stay as they are.
 - Drag a chord's edge to change its length. Chords sharing a bar change on its beats, so two in 3/4 last 2 and 1.
 - Mood, groove and beat shape every part. **New take** plays the same song a little differently, and **Fine-tune** has human feel, swing and key.
 - **Playing** sets how the whole band plays: simple chords, arpeggios, light or fancy finger work, tinkles, or building tension. Each instrument does it in its own way, and players with the same finger work take turns. Change one part on its own under Parts, where **More** has how busy it is.
@@ -82,9 +82,20 @@ It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.ap
 
 Under **In your song**, choose the bar it starts at and how many times it goes round. Each time round is played a little differently. If your song isn't in the beat's time signature, it tells you.
 
+Drag the right-hand end of a chord to change its length, down to half a beat. What follows moves along with it. A long song scrolls sideways, and **−** and **+** zoom.
+
 To keep the result, record onto those tracks and untick **Play in the song**. Or use **Save MIDI**, which includes the pedal and swells, and drag the file in.
 
 Parts keep off channels your other parts are using. If you put one there yourself, it plays instead of what's there.
+
+### Fit the chords and parts around a vocal
+
+1. Drag **Midigen Mix** from Effects onto your vocal track (Studio One only), and play the song through once. A melody works as MIDI too: set its track's output to **Midigen** and play it.
+2. In **Create**, open **Vocal** and pick the track. What was sung shows in white in the picture, and chords that clash with it are marked in pink.
+3. **Fix clashes** changes only those chords. **Shuffle chords** gives new ones that go with the vocal, and another idea each click. With several chords selected, only they change.
+4. **Leave room for the vocal** keeps the parts out of its way: they move off notes that clash with it, play softer under it, and save their runs and tunes for the gaps. Bass and drums stay as they are.
+
+It hears one voice at a time, so use a dry lead vocal, not stacked harmonies or a track with lots of reverb. If you change the vocal, play it through and choose **Read it again**. If the song's tempo changes, do the same.
 
 ### Add parts to go with a track
 
@@ -201,6 +212,8 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/fix.js` | `fixBand(players, opts)`: repairs parts together |
 | `src/shape.js` | Fades, slurs, breaths and strums |
 | `src/read.js`, `src/midi.js` | Read and write MIDI files |
+| `src/vocal.js` | Turns a voice's pitch into notes, says which chords clash with it, and makes room for it |
+| `src/suggest.js` | Suggests chords, and fits them to a vocal |
 | `src/create.js` | The Create page, as the plug-in asks for it |
 | `src/fit.js` | Reads chords from MIDI, so new parts fit it |
 | `src/listen.js` | Hears a track's chords, key, tune, pedal and timing |
@@ -210,4 +223,4 @@ cargo build --manifest-path plugin/Cargo.toml && cargo test --manifest-path plug
 | `src/audio.js` | The preview synth |
 | `src/app.js`, `src/bandpage.js`, `src/fixpage.js` | The pages: Create, Accompany and Fix a MIDI |
 | `src-tauri/` | The desktop window and its Save dialog |
-| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `accompanypage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, `accompany.rs` keeps written parts in step with their track, and `laid.rs` changes the chords it goes by, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |
+| `plugin/` | The plug-in: `song.rs` listens, `brain.rs` runs `src/` to repair, `player.rs` plays it back, `window.rs` has the menu, `createpage.rs`, `accompanypage.rs`, `editpage.rs`, `fixpage.rs` and `mixpage.rs` the pages. `create.rs` holds the sketch and adds its music to what plays, `accompany.rs` keeps written parts in step with their track, and `laid.rs` changes the chords it goes by, and `edit.rs` changes notes and curves by hand. For Midigen Mix, `ear.rs` listens, `meter.rs` measures, `sing.rs` follows a voice's pitch, `desk.rs` asks Studio One about each channel, and `advice.rs` runs the rules. `tests/host.rs` loads them as a DAW would |

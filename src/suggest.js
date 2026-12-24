@@ -1,8 +1,9 @@
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-import { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } from './theory.js';
+import { bassNames, parseChord, scaleOf, diatonic, detectKey, usesFlats, noteName, mod12, overBass } from './theory.js';
 import { MOODS } from './presets.js';
-import { songKey, barOf, rng } from './engine.js';
+import { songKey, barOf, rng, PPQ } from './engine.js';
+import { sungIn, roughness, ROUGH } from './vocal.js';
 
 const EPS = 1e-6;
 const suffixOf = (n) => overBass(n).replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '');
@@ -133,4 +134,86 @@ export function suggest(song, picked, take = 0) {
   const { style } = chords[last] ?? {};
   const fresh = [...ideas.values()].at(-1).map((w) => ({ n: w.n, len, nudge: 0, ...(style ? { style } : {}) }));
   return { chords: [...chords.slice(0, from), ...fresh, ...chords.slice(from)], from, count };
+}
+
+// The key of the chords and the tune together. Chords being tried may be in the wrong one.
+function keyWith(song, vocal) {
+  if (song.key && song.key !== 'auto') return songKey(song);
+  const items = song.chords.map((c) => ({ chord: parseChord(c.n), len: c.len }));
+  // The tune counts for as much as the chords do, note by note
+  const beats = (list) => list.reduce((n, x) => n + x.len * (x.chord && !x.chord.rest ? x.chord.iv.length : 0), 0);
+  const tune = vocal.map((n) => ({ chord: { root: mod12(n.p), iv: [0] }, len: n.d / PPQ }));
+  const share = beats(items) / Math.max(beats(tune), EPS);
+  const [first, ...rest] = items;
+  // detectKey looks at the first and last chord, so the tune goes in between
+  return detectKey([first, ...tune.map((x) => ({ ...x, len: x.len * share })), ...rest].filter(Boolean));
+}
+
+/**
+ * Changes chords so they go with a vocal, [{ t, d, p }] in ticks from the first chord. Lengths,
+ * timing and styles stay. Take 0 changes only the ones that rub. Any other take is an idea of its
+ * own for all of them, and still goes with the vocal. If several are picked, only those change.
+ * Returns { chords, changed }.
+ */
+export function fitVocal(song, vocal, { repeat = 1, picked = [], take = 0 } = {}) {
+  const { chords } = song;
+  const key = keyWith(song, vocal);
+  const whole = chords.reduce((n, c) => n + c.len, 0) * PPQ;
+  const real = chords.map((c) => parseChord(c.n));
+  const only = picked.length > 1 ? new Set(picked) : null;
+  const rand = rng(take * 7919 + chords.length * 31 + 5);
+  const flats = usesFlats(key);
+  const scale = scaleOf(key);
+  const inKey = (c) => c.iv.every((v) => scale.includes(mod12(c.root + v)));
+  const words = [...new Set([...diatonic(key, chords.some((c) => /7|9|11|13/.test(c.n))), ...chords.filter((c, i) => real[i] && !real[i].rest && inKey(real[i])).map((c) => c.n)])];
+  const tones = (c) => c.iv.map((v) => mod12(c.root + v));
+
+  let at = 0;
+  const rows = chords.map((c, i) => {
+    const from = at + (i ? (c.nudge || 0) * PPQ : 0);
+    at += c.len * PPQ;
+    const was = real[i];
+    const stay = { n: c.n, chord: was, cost: 0 };
+    if (!was || was.rest || (only && !only.has(i))) return [stay];
+    const sung = Array.from({ length: repeat }, (_, k) => sungIn(vocal, k * whole + from, k * whole + at, PPQ)).flat();
+    const rough = roughness(was, sung);
+    if (!take && rough <= ROUGH) return [stay];
+    // The same root made softer comes before another chord altogether
+    const root = noteName(was.root, flats);
+    const list = [...new Set([...words, `${root}sus4`, `${root}sus2`])].filter((n) => overBass(n) !== overBass(c.n) || n === c.n);
+    // A note from outside the key may need a chord that is too: major, minor or a seventh, on any root
+    if (list.every((n) => roughness(parseChord(n), sung) > ROUGH)) {
+      const any = Array.from({ length: 12 }, (_, r) => ['', 'm', '7'].map((q) => bassNames(key)[r] + q)).flat();
+      list.push(...any.filter((n) => !list.includes(n) && roughness(parseChord(n), sung) <= ROUGH));
+    }
+    const mine = new Set(tones(was));
+    return [stay, ...list.filter((n) => n !== c.n).map((n) => {
+      const chord = parseChord(n);
+      const shared = tones(chord).filter((t) => mine.has(t)).length;
+      const far = chord.root === was.root ? 0.3 : shared >= 2 ? 0.45 : 0.9;
+      const odd = (kindOf(chord) === 'dim' ? 0.7 : 0) + (/sus/.test(n) ? (take ? 1 : 0.4) : 0) + 0.3 * tones(chord).filter((t) => !scale.includes(t)).length;
+      return { n, chord, cost: far * (take ? 0.5 : 1) + odd, rough: roughness(chord, sung) };
+    })].map((x) => {
+      const r = x.rough ?? rough;
+      // One you'd hear rub is only for when there's nothing else
+      return { ...x, cost: x.cost + r * 4 + (r > ROUGH ? 6 : 0) + (take ? rand() * 1.6 + (x.n === c.n ? 0.8 : 0) : 0) };
+    });
+  });
+
+  // The cheapest way through, chord to chord
+  const step = (a, b, i) => {
+    if (!a.chord || !b.chord || a.chord.rest || b.chord.rest) return 0;
+    if (a.n === b.n) return chords[i - 1].n === chords[i].n ? 0 : 0.9;
+    return -0.22 * MOVES[mod12(b.chord.root - a.chord.root)];
+  };
+  let lines = rows[0]?.map((x) => ({ line: [x], cost: x.cost })) ?? [];
+  for (let i = 1; i < rows.length; i++) {
+    lines = rows[i].map((x) => {
+      const best = lines.map((l) => ({ l, cost: l.cost + step(l.line.at(-1), x, i) })).reduce((a, b) => (b.cost < a.cost ? b : a));
+      return { line: [...best.l.line, x], cost: best.cost + x.cost };
+    });
+  }
+  const { line } = lines.reduce((a, b) => (b.cost < a.cost ? b : a), { line: [], cost: Infinity });
+  const out = chords.map((c, i) => ({ ...c, n: line[i].n }));
+  return { chords: out, changed: out.filter((c, i) => c.n !== chords[i].n).length };
 }

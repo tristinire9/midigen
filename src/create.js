@@ -5,7 +5,8 @@ import { parseChord, parseProgression, progressionText, diatonic, bassNames, key
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } from './presets.js';
 import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
-import { suggest } from './suggest.js';
+import { suggest, fitVocal } from './suggest.js';
+import { notesFromVoice, topLine, describeVocal, sungIn, roughness, ROUGH } from './vocal.js';
 import { toMidi } from './midi.js';
 
 const K = 960 / PPQ;
@@ -55,9 +56,26 @@ export function createRebar(json) {
   return JSON.stringify(from.bar === to.bar && from.unit === to.unit ? s.chords : rebar(s.chords, from, to));
 }
 
+/** A vocal as notes, from the pitch track of a voice or from MIDI, and what was heard in words */
+export function createHear(json) {
+  const { track, notes } = JSON.parse(json);
+  const heard = track ? notesFromVoice(track) : topLine(notes.map(([t, d, p, v]) => ({ t, d, p, v })));
+  return JSON.stringify({ notes: heard.map((n) => [n.t, n.d, n.p, n.v]), says: describeVocal(heard) });
+}
+
+const sung = (vocal) => (vocal ?? []).map(([t, d, p]) => ({ t: t / K, d: d / K, p }));
+
+/** The sketch's chords, moved to go with a vocal. Take 0 changes only what rubs; others are new ideas. */
+export function createFitVocal(json) {
+  const { sketch, vocal, repeat, picked, take } = JSON.parse(json);
+  const { chords, changed } = fitVocal(sketch, sung(vocal), { repeat, picked, take });
+  const says = changed ? `Changed ${changed} chord${changed === 1 ? '' : 's'} to go with the vocal.` : take ? 'No other chords would suit the vocal here.' : 'The chords already go with the vocal, so none were changed.';
+  return JSON.stringify({ chords, says });
+}
+
 // The chords go round as many times as asked before anything is played, so no two rounds are the same
-function play(sketch, bpm, repeat = 1, used = []) {
-  const r = generate({ ...sketch, bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
+function play(sketch, bpm, repeat = 1, used = [], vocal = []) {
+  const r = generate({ ...sketch, vocal: sung(vocal), bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
   // Parts with no channel of their own keep off the ones the song and the other parts are on
   const taken = new Set([...used, ...sketch.parts.map((p) => p.channel)]);
   const free = Array.from({ length: 16 }, (_, i) => i + 1).filter((c) => c !== 10 && !taken.has(c));
@@ -66,8 +84,11 @@ function play(sketch, bpm, repeat = 1, used = []) {
 }
 
 export function createPlay(json) {
-  const { sketch, bpm, repeat, used } = JSON.parse(json);
-  const r = play(sketch, bpm, repeat, used);
+  const { sketch, bpm, repeat, used, vocal, room } = JSON.parse(json);
+  const r = play(sketch, bpm, repeat, used, room ? vocal : []);
+  const voice = sung(vocal);
+  // Each time round has its own words, so a chord rubs if it does in any of them
+  const rubs = (i) => r.chords.some((c, k) => k % sketch.chords.length === i && roughness(c.chord, sungIn(voice, c.tick, c.end, PPQ)) > ROUGH);
   const bar = barOf(sketch.beat);
   const { pedal, fades } = sketch;
   return JSON.stringify({
@@ -75,7 +96,7 @@ export function createPlay(json) {
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
     basses: bassNames(songKey(sketch)),
-    chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
+    chords: r.chords.slice(0, sketch.chords.length).map((c, i) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n), rubs: rubs(i) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
       id: p.id, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
@@ -90,6 +111,6 @@ export function createPlay(json) {
 
 /** The bytes of a MIDI file: every part that isn't muted, or just the one with the id `only` */
 export function createSave(json) {
-  const { sketch, bpm, repeat, only, used } = JSON.parse(json);
-  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used), { onlyPart: only ?? undefined })]);
+  const { sketch, bpm, repeat, only, used, vocal, room } = JSON.parse(json);
+  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used, room ? vocal : []), { onlyPart: only ?? undefined })]);
 }

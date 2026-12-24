@@ -3,6 +3,7 @@
 import { parseChord, detectKey, scaleOf, voice, near, mod12, parseProgression } from './theory.js';
 import { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } from './feel.js';
 import { shapePart } from './shape.js';
+import { makeRoom, offTheVoice, sungIn } from './vocal.js';
 import { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, playedIn } from './presets.js';
 
 export const PPQ = 480;
@@ -163,7 +164,10 @@ function lookOf(style, song) {
   return { style, mood: MOODS[S.mood], beatId, beat: BEATS[beatId], sixteenths: inSixteenths(BEATS[beatId]) };
 }
 
-/** Makes every part of the song. Everything in the result is in ticks. */
+/**
+ * Makes every part of the song. Everything in the result is in ticks. If the song has a `vocal`,
+ * [{ t, d, p }] in ticks and one note at a time, the parts leave room for it.
+ */
 export function generate(song) {
   const mood = MOODS[song.mood];
   const groove = GROOVES[song.groove];
@@ -268,6 +272,7 @@ function makePart(part, ctx) {
       const lift = Math.round(mood.shift * 0.7);
       const notes = voice(c.chord, prev, {
         size: I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && c.chord.iv.length > 2, rootless: false,
+        avoid: song.vocal?.length ? offTheVoice(sungIn(song.vocal, c.tick, c.end, PPQ).map((s) => ({ ...s, p: s.p - shift }))) : undefined,
       });
       prev = notes;
       chordPart(how, c, notes.map((n) => n + shift), I, shift, here, emit, rand, line);
@@ -309,7 +314,12 @@ function makePart(part, ctx) {
     const v = clamp(Math.round((base + phrase + L.v + line + n.lean) * (part.level / 100)), 1, 127);
     const p = Math.round(n.p);
     if (p < 0 || p > 127) continue;
-    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length });
+    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length, c: n.c });
+  }
+  // The bass is far enough below a voice to stay as it is
+  if (song.vocal?.length && !I.drums && !I.bass) {
+    const style = (n) => (n.c?.look ? playedIn(n.c.look.style, part) : part).style;
+    notes = makeRoom(notes.map((n) => ({ ...n, chord: n.c?.chord, style: style(n) })), song.vocal, { ppq: PPQ, lo: I.lo + Math.min(0, part.octave * 12), solo: I.solo });
   }
   const pedalled = part.pedal && !I.drums;
   const moves = pedalled ? pedal(ctx) : [];
@@ -320,7 +330,7 @@ function makePart(part, ctx) {
       for (const n of notes) if (n.t < moves[i].t && n.t > moves[i - 1].t - ms(80)) n.d = Math.max(n.d, Math.min(n.limit, moves[i].t + Math.round(ms(25))) - n.t);
     }
   }
-  notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
+  notes = tidy(notes.filter((n) => n.d >= 12).map(({ t, d, p, v }) => ({ t, d, p, v })), length);
 
   const { out } = song.pedal;
   // Held sounds get their player's swells, joins and breaths; strums are already played in

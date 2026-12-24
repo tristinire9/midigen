@@ -182,7 +182,7 @@ function drawStage(unit) {
   const box = (n, yy, hh, i, o) => `<rect x="${x(n.t)}" y="${yy.toFixed(1)}" width="${Math.max(2, x(n.d) - 1)}" height="${hh.toFixed(1)}" rx="1.5" fill="${colourOf(i)}" opacity="${o.toFixed(2)}"/>`;
   for (const { p, i } of pedals) for (const n of p.heard) s.push(box(n, y(n.p), row, i, 0.2));
   for (const { p, i } of tuned) for (const n of p.notes) s.push(box(n, y(n.p), Math.max(3, row - 0.6), i, 0.4 + (n.v / 127) * 0.6));
-  const pieces = [51, 46, 42, 44, 39, 38, 37, 36];
+  const pieces = [51, 46, 42, 44, 39, 38, 37, 41, 36];
   for (const { p, i } of kits) for (const n of p.notes) s.push(box({ t: n.t, d: 40 }, rollH + 4 + Math.max(0, pieces.indexOf(n.p)) * 4.6, 4, i, 0.25 + (n.v / 127) * 0.75));
   if (pedals.length) {
     // One foot: every pedalled part moves together, so one lane shows them all

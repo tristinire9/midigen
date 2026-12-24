@@ -249,9 +249,9 @@ const KEEP = [3, 4, 10, 11, 14, 13, 15, 2, 5, 9, 21, 20, 18, 17, 6, 8, 0, 7, 12]
 
 /**
  * Picks the inversion that moves least from the last one, so chords connect.
- * opts: { size, center, lo, hi, open, rootless }
+ * opts: { size, center, lo, hi, open, rootless, avoid }, where avoid says what a pitch costs
  */
-export function voice(chord, prev, { size, center, lo, hi, open, rootless }) {
+export function voice(chord, prev, { size, center, lo, hi, open, rootless, avoid }) {
   let iv = [...chord.iv];
   if (rootless && iv.length > 3) iv = iv.filter((v) => v !== 0);
   if (iv.length > size) {
@@ -277,6 +277,7 @@ export function voice(chord, prev, { size, center, lo, hi, open, rootless }) {
     let cost = Math.abs(mid - center) * (prev ? 0.5 : 2);
     if (prev) for (const n of notes) cost += Math.min(...prev.map((p) => Math.abs(p - n)));
     for (let i = 1; i < notes.length; i++) if (notes[i] - notes[i - 1] === 1) cost += i === notes.length - 1 ? 4 : 1.5;
+    if (avoid) for (const n of notes) cost += avoid(n);
     if (cost < top) { top = cost; best = notes; }
   }
   return best ?? pcs.map((p) => p + 60).sort((a, b) => a - b);

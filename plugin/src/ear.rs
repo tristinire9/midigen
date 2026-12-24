@@ -2,6 +2,7 @@
 //! the main output, and shares what it hears with every Midigen window.
 use crate::desk::{self, Notes, Strip};
 use crate::meter::Meter;
+use crate::sing::Tracker;
 use crate::window;
 use crossbeam::queue::ArrayQueue;
 use nice_plug::prelude::*;
@@ -15,6 +16,8 @@ const LONG: usize = 128;
 /// A little sound, handed from the audio thread to the one that measures
 struct Chunk {
     at: i64,
+    /// Its place in beats, and how many go by with each sample. None if the host doesn't say.
+    beat: Option<(f64, f64)>,
     long: usize,
     left: [f32; LONG],
     right: [f32; LONG],
@@ -29,19 +32,24 @@ struct Feed {
 
 fn measure(feed: &Feed, strip: &Strip) {
     let mut meter = None;
+    let mut tracker = None;
     let mut set = (0, false);
     while !feed.quit.load(Ordering::Relaxed) {
         let now = (feed.rate.load(Ordering::Relaxed), feed.mono.load(Ordering::Relaxed));
         if now != set && now.0 > 0 {
             set = now;
             meter = Some(Meter::new(now.0 as f64, now.1));
+            tracker = Some(Tracker::new(now.0 as f64));
         }
-        if let Some(m) = &mut meter {
+        if let (Some(m), Some(t)) = (&mut meter, &mut tracker) {
             while let Some(c) = feed.chunks.pop() {
                 m.hear(c.at, &c.left[..c.long], &c.right[..c.long], |place, slice| {
                     strip.take.lock().unwrap().keep(place, slice);
                     strip.rev.fetch_add(1, Ordering::Relaxed);
                 });
+                if let Some(beat) = c.beat {
+                    t.hear(c.at, beat, &c.left[..c.long], &c.right[..c.long], |place, p| strip.sung.lock().unwrap().keep(place, p));
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -127,8 +135,10 @@ impl Plugin for Ear {
                 [left, right, ..] => (left, right),
                 [] => return ProcessStatus::Normal,
             };
+            let by = t.tempo.unwrap_or(120.0) / 60.0 / self.feed.rate.load(Ordering::Relaxed).max(1) as f64;
+            let beat = t.pos_beats();
             for (i, (l, r)) in left.chunks(LONG).zip(right.chunks(LONG)).enumerate() {
-                let mut c = Chunk { at: at + (i * LONG) as i64, long: l.len(), left: [0.0; LONG], right: [0.0; LONG] };
+                let mut c = Chunk { at: at + (i * LONG) as i64, beat: beat.map(|b| (b + (i * LONG) as f64 * by, by)), long: l.len(), left: [0.0; LONG], right: [0.0; LONG] };
                 c.left[..l.len()].copy_from_slice(l);
                 c.right[..r.len()].copy_from_slice(r);
                 let _ = self.feed.chunks.push(c); // a gap is skipped, not measured wrongly

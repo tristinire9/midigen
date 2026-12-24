@@ -99,6 +99,7 @@ function drum(out, note, at) {
     s.start(at, Math.random() * 0.05, len);
   };
   if (note.p === 36) hit(140, 46, 0.32, 0.9);
+  else if (note.p === 41) hit(120, 62, 0.45, 0.8);
   else if (note.p === 38) { hit(230, 160, 0.12, 0.35); hiss('highpass', 1400, 0.2, 0.4); }
   else if (note.p === 39) hiss('bandpass', 1500, 0.18, 0.7);
   else if (note.p === 37) { hit(900, 700, 0.04, 0.35); hiss('bandpass', 2600, 0.04, 0.4); }

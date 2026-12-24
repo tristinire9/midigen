@@ -251,9 +251,9 @@ const KEEP = [3, 4, 10, 11, 14, 13, 15, 2, 5, 9, 21, 20, 18, 17, 6, 8, 0, 7, 12]
 
 /**
  * Picks the inversion that moves least from the last one, so chords connect.
- * opts: { size, center, lo, hi, open, rootless }
+ * opts: { size, center, lo, hi, open, rootless, avoid }, where avoid says what a pitch costs
  */
-function voice(chord, prev, { size, center, lo, hi, open, rootless }) {
+function voice(chord, prev, { size, center, lo, hi, open, rootless, avoid }) {
   let iv = [...chord.iv];
   if (rootless && iv.length > 3) iv = iv.filter((v) => v !== 0);
   if (iv.length > size) {
@@ -279,6 +279,7 @@ function voice(chord, prev, { size, center, lo, hi, open, rootless }) {
     let cost = Math.abs(mid - center) * (prev ? 0.5 : 2);
     if (prev) for (const n of notes) cost += Math.min(...prev.map((p) => Math.abs(p - n)));
     for (let i = 1; i < notes.length; i++) if (notes[i] - notes[i - 1] === 1) cost += i === notes.length - 1 ? 4 : 1.5;
+    if (avoid) for (const n of notes) cost += avoid(n);
     if (cost < top) { top = cost; best = notes; }
   }
   return best ?? pcs.map((p) => p + 60).sort((a, b) => a - b);
@@ -422,6 +423,8 @@ const BEATS = {
     kit: { kick: 'X.....x.X.....x.', rim: 'X..x..x...x..x....x...x..x..x...', hat: 'x.x.x.x.x.x.x.x.' } },
   reggae: { name: 'Reggae', meter: [4, 4], comp: '....X-......X-..', bass: '..x-X-..x---x-..',
     kit: { kick: '........X.......', rim: '........X.......', hat: 'x.x.X.x.x.x.X.x.' } },
+  film: { name: 'Film drums', meter: [4, 4], comp: 'X--x--x-X--x--x-', bass: 'X-------X-----x-',
+    kit: { kick: 'X.......X.......', tom: 'x..x..x.x..x..xx' } },
   jazz: { name: 'Jazz ride', meter: [4, 4], comp: 'X-----x---------..x---------x---', bass: 'X---x---X---x---',
     kit: { ride: 'X...X.x.X...X.x.', pedalhat: '....x.......x...', kick: 'x...............' } },
   waltz: { name: 'Waltz', meter: [3, 4], comp: 'X---x---x---', bass: 'X-----------',
@@ -430,7 +433,7 @@ const BEATS = {
     kit: { kick: 'X.........x.', snare: '......X.....', hat: 'X.x.x.X.x.x.' } },
 };
 
-const DRUM_NOTES = { kick: 36, rim: 37, snare: 38, clap: 39, hat: 42, pedalhat: 44, openhat: 46, ride: 51, crash: 49 };
+const DRUM_NOTES = { kick: 36, rim: 37, snare: 38, clap: 39, tom: 41, hat: 42, pedalhat: 44, openhat: 46, ride: 51, crash: 49 };
 
 const PEDAL_INPUTS = [
   { cc: 64, name: 'Sustain, the usual one' },
@@ -451,8 +454,28 @@ const STARTERS = {
     parts: [part('epiano', 'comp'), part('bass', 'follow'), part('drums', 'kit', 1, 90)] },
   house: { name: 'House stabs', bpm: 124, mood: 'energetic', groove: 'straight', beat: 'house', text: 'Am7 | Fmaj7 | Cmaj7 | G',
     parts: [part('piano', 'comp', 2), part('synthbass', 'follow'), part('pluck', 'arpUp', 2, 80), part('drums', 'kit')] },
-  cinema: { name: 'Film score', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
+  cinema: { name: 'Cinematic, sweeping', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
     parts: [part('strings', 'hold'), part('piano', 'arpUpDown', 2, 85), part('synthbass', 'roots', 1, 90)] },
+  intimate: { name: 'Cinematic, intimate', bpm: 68, mood: 'sad', groove: 'straight', beat: 'ballad', text: 'Am | F | C | G/B | Am | F | Dm | E',
+    parts: [part('piano', 'light'), part('strings', 'hold', 0, 75), part('bass', 'roots', 0, 85)] },
+  suspense: { name: 'Cinematic, suspense', bpm: 104, mood: 'tense', groove: 'straight', beat: 'film', text: 'Cm | Ab | Fm | G | Cm | Db | Fm | G7',
+    parts: [part('strings', 'short', 2), part('piano', 'tinkle', 0, 80), part('synthbass', 'octaves', 1, 90), part('drums', 'light', 1, 80)] },
+  trailer: { name: 'Cinematic, trailer', bpm: 140, mood: 'epic', groove: 'straight', beat: 'film', text: 'Em | C | G | D | Em | C | Am | B',
+    parts: [part('strings', 'build', 2), part('brass', 'hold', 1, 105), part('piano', 'pulse', 1, 85), part('synthbass', 'follow', 1, 105), part('drums', 'kit', 2, 115)] },
+  ambient: { name: 'Ambient', bpm: 64, mood: 'dreamy', groove: 'straight', beat: 'ballad', text: 'Fmaj9 | Cmaj7 | Am9 | Gsus4',
+    parts: [part('pad', 'hold', 0), part('piano', 'tinkle', 0, 80), part('synthbass', 'roots', 0, 75)] },
+  synthwave: { name: 'Synthwave', bpm: 104, mood: 'energetic', groove: 'straight', beat: 'rock', text: 'Am | F | C | G',
+    parts: [part('synthbass', 'octaves', 2), part('pad', 'hold'), part('pluck', 'arpUpDown', 2, 85), part('drums', 'kit')] },
+  folk: { name: 'Acoustic folk', bpm: 96, mood: 'happy', groove: 'lightSwing', beat: 'pop', text: 'G | D/F# | Em | C | G | C | D | G',
+    parts: [part('guitar', 'strum'), part('piano', 'light', 0, 75), part('bass', 'rootFifth'), part('drums', 'light', 1, 70)] },
+  soul: { name: 'Soul ballad', bpm: 66, mood: 'romantic', groove: 'straight', beat: 'sixeight', text: 'Cmaj7 | Em7 | Fmaj7 | G7 | Am7 | Dm7 | Fmaj7 | G7',
+    parts: [part('epiano', 'ballad'), part('organ', 'hold', 1, 70), part('bass', 'follow'), part('drums', 'kit', 1, 80)] },
+  jazz: { name: 'Jazz trio', bpm: 140, mood: 'chill', groove: 'swing', beat: 'jazz', text: 'Dm9 | G13 | Cmaj9 | A7b9 | Dm9 | G13 | Em7 | A7',
+    parts: [part('piano', 'comp'), part('bass', 'walking'), part('drums', 'kit', 1, 80)] },
+  funk: { name: 'Funk', bpm: 104, mood: 'energetic', groove: 'swing16', beat: 'funk', text: 'Em9 | A13 | Em9 | A13',
+    parts: [part('epiano', 'comp', 2), part('guitar', 'short', 2, 75), part('bass', 'follow', 2), part('drums', 'kit', 2)] },
+  reggae: { name: 'Reggae', bpm: 76, mood: 'happy', groove: 'shuffle', beat: 'reggae', text: 'G | C | D | C',
+    parts: [part('guitar', 'comp'), part('organ', 'comp', 1, 75), part('bass', 'follow'), part('drums', 'kit')] },
   bossa: { name: 'Bossa trio', bpm: 132, mood: 'chill', groove: 'straight', beat: 'bossa', text: 'Dm7 | G7 | Cmaj7 | A7b13 | Dm7 | G7 | Cmaj7 | Cmaj7',
     parts: [part('guitar', 'comp'), part('bass', 'rootFifth'), part('drums', 'kit', 1, 70)] },
   waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',
@@ -742,12 +765,240 @@ function fades(list, F, amount, { length, msPerTick, ppq }, report) {
 
 return { FADE_INPUTS, hasFades, levelAt, shapePart };
 })();
+const vocalModule = (() => {
+// The singer. Turns a pitch track of a voice into notes, says how a chord sits with what's sung,
+// and keeps the parts out of the voice's way. Times are in ticks, whatever they are.
+const { mod12, noteName, near } = theoryModule;
+
+// Moving between two pitches has to be worth this many semitone-frames of being wrong. Frames are
+// 10 ms, so a real note of 80 ms gets through, and vibrato, which comes back sooner, doesn't.
+const MOVE = 5;
+const HUSH = 3; // into or out of silence
+const LOWEST = 36;
+const HIGHEST = 88;
+
+// How far a singer's own tuning sits from the piano's, in semitones. Each pitch is taken with those
+// around it, over about one turn of vibrato, which would otherwise hide it.
+function lean(frames) {
+  let [x, y, all] = [0, 0, 0];
+  frames.forEach((f, i) => {
+    if (!f.p) return;
+    const round = frames.slice(Math.max(0, i - 9), i + 10).filter((g) => g.p && Math.abs(g.p - f.p) < 1.6);
+    if (round.length < 15) return;
+    const p = round.reduce((n, g) => n + g.p, 0) / round.length;
+    x += Math.cos(p * 2 * Math.PI) * f.w;
+    y += Math.sin(p * 2 * Math.PI) * f.w;
+    all += f.w;
+  });
+  return all && Math.hypot(x, y) / all > 0.25 ? Math.atan2(y, x) / (2 * Math.PI) : 0;
+}
+
+/**
+ * Notes from a pitch track. frames: [[place, tick, pitch, clear, level]], one every 10 ms where
+ * there was a pitch, with place counting them, pitch in MIDI numbers with decimals, clear from 0 to
+ * 1 and level in dB. Returns [{ t, d, p, v }], one at a time.
+ */
+function notesFromVoice(track) {
+  const loud = track.map((f) => f[4]).sort((a, b) => a - b);
+  const top = loud[Math.floor(loud.length * 0.95)] ?? 0;
+  const heard = track.filter(([, , p, clear, level]) => clear >= 0.6 && level > top - 35 && p >= LOWEST - 0.5 && p <= HIGHEST + 0.5);
+  if (heard.length < 8) return [];
+  // Silence goes back in between, though no more than it takes to end a note
+  const frames = [];
+  let was = null;
+  for (const [place, t, p, clear, level] of heard) {
+    const gap = was ? place - was.place - 1 : 0;
+    const wide = was ? (t - was.t) / (place - was.place) : 0;
+    for (let i = 1; i <= Math.min(gap, 40); i++) frames.push({ t: was.t + wide * i, p: 0 });
+    was = { place, t };
+    frames.push({ t, p, w: clear, level });
+  }
+  const off = lean(frames);
+
+  // The likeliest path through the semitones and silence, which is state 0
+  const N = HIGHEST - LOWEST + 2;
+  let cost = new Float64Array(N);
+  const from = [];
+  for (const f of frames) {
+    let best = 1;
+    for (let s = 2; s < N; s++) if (cost[s] < cost[best]) best = s;
+    const next = new Float64Array(N);
+    const back = new Uint8Array(N);
+    const rest = cost[best] + HUSH < cost[0];
+    next[0] = (rest ? cost[best] + HUSH : cost[0]) + (f.p ? 1.5 : 0);
+    back[0] = rest ? best : 0;
+    const enter = Math.min(cost[best] + MOVE, cost[0] + HUSH);
+    const via = cost[best] + MOVE < cost[0] + HUSH ? best : 0;
+    for (let s = 1; s < N; s++) {
+      const stay = cost[s] <= enter;
+      next[s] = (stay ? cost[s] : enter) + (f.p ? Math.min(Math.abs(f.p - off - (LOWEST + s - 1)), 2.5) : 0.7);
+      back[s] = stay ? s : via;
+    }
+    from.push(back);
+    cost = next;
+  }
+  let s = cost.indexOf(Math.min(...cost));
+  const path = new Array(frames.length);
+  for (let i = frames.length - 1; i >= 0; i--) { path[i] = s; s = from[i][s]; }
+
+  let notes = [];
+  for (let i = 0; i < path.length;) {
+    let j = i;
+    while (j < path.length && path[j] === path[i]) j++;
+    if (path[i]) {
+      const inside = frames.slice(i, j).filter((f) => f.p);
+      const level = inside.reduce((n, f) => n + f.level, 0) / Math.max(1, inside.length);
+      notes.push({ from: i, to: j, p: LOWEST + path[i] - 1, level, real: inside.length });
+    }
+    i = j;
+  }
+  // A scoop into a note belongs to it, and so does a moment heard an octave out or a deep wobble
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const n = notes[i];
+    const long = n.to - n.from;
+    if (long >= 9) continue;
+    const next = notes[i + 1]?.from === n.to ? notes[i + 1] : null;
+    const last = notes[i - 1]?.to === n.from ? notes[i - 1] : null;
+    const scoop = next && Math.abs(next.p - n.p) <= 2 && next.to - next.from > long * 2;
+    const slip = [next, last].find((m) => m && Math.abs(m.p - n.p) === 12);
+    const into = last && next && last.p === next.p ? last : scoop ? next : slip;
+    if (!into) continue;
+    into.from = Math.min(into.from, n.from);
+    into.to = Math.max(into.to, n.to);
+    notes.splice(i, 1);
+  }
+  // Which can leave one note in two pieces
+  notes = notes.reduce((out, n) => {
+    const last = out.at(-1);
+    if (last?.p === n.p && last.to === n.from) { last.to = n.to; last.real += n.real; } else out.push(n);
+    return out;
+  }, []);
+  notes = notes.filter((n) => n.real >= 7);
+  const at = (i) => Math.round(i < frames.length ? frames[i].t : frames.at(-1).t + (frames.at(-1).t - frames.at(-2).t));
+  return notes.map((n) => ({ t: at(n.from), d: Math.max(1, at(n.to) - at(n.from)), p: n.p, v: Math.round(Math.min(115, Math.max(45, 100 + (n.level - top) * 2))) }));
+}
+
+/** The top line of some notes, one at a time, for a melody that comes as MIDI. */
+function topLine(notes) {
+  const out = [];
+  for (const n of [...notes].sort((a, b) => a.t - b.t || b.p - a.p)) {
+    const last = out.at(-1);
+    if (last && n.t < last.t + last.d) {
+      if (n.p <= last.p) continue;
+      last.d = n.t - last.t;
+      if (last.d < 1) out.pop();
+    }
+    out.push({ ...n });
+  }
+  return out;
+}
+
+/** What was heard, in words */
+function describeVocal(notes) {
+  if (!notes.length) return 'No notes heard yet. Play the song through once, then read it again.';
+  const name = (p) => `${noteName(p, true)}${Math.floor(p / 12) - 1}`;
+  const all = notes.map((n) => n.p);
+  return `Heard ${notes.length} note${notes.length === 1 ? '' : 's'}, from ${name(Math.min(...all))} to ${name(Math.max(...all))}.`;
+}
+
+// How badly a note sung over a chord rubs, from 0 for a chord note to 1.2
+function rub(chord, p) {
+  const r = mod12(p - chord.root);
+  const has = (v) => chord.iv.some((x) => mod12(x) === mod12(v));
+  if (has(r)) return 0;
+  if (r === 2) return 0.1; // a ninth
+  if (r === 10) return 0.4;
+  if (r === 11) return has(10) ? 1.2 : has(4) ? 0.3 : 0.8; // a major seventh, sweet over a major chord
+  if (r === 1) return 1.2;
+  return has(r - 1) ? 1 : has(r + 1) ? 0.9 : 0.2;
+}
+
+/** What's sung in a stretch, as [{ p, w }]. Long notes and ones on the beat count most; quick passing ones hardly do. */
+function sungIn(vocal, from, to, ppq) {
+  const out = [];
+  for (const n of vocal) {
+    if (n.t >= to) break;
+    const over = Math.min(n.t + n.d, to) - Math.max(n.t, from);
+    // One sung just ahead of a chord, or let go just after it, belongs to its neighbour
+    if (over <= 0 || (over < ppq / 4 && over < n.d / 2)) continue;
+    const on = Math.abs(n.t / ppq - Math.round(n.t / ppq)) < 0.15;
+    out.push({ p: n.p, w: (over / ppq) * (n.d >= ppq ? 1.3 : n.d < ppq / 2 ? (on ? 0.6 : 0.3) : 1) });
+  }
+  return out;
+}
+
+/** How much a chord rubs against what's sung over it: 0 is not at all, and past ROUGH you'd hear it. */
+function roughness(chord, sung) {
+  const all = sung.reduce((n, s) => n + s.w, 0);
+  if (!all || !chord || chord.rest) return 0;
+  return sung.reduce((n, s) => n + rub(chord, s.p) * s.w, 0) / all;
+}
+const ROUGH = 0.34;
+
+/** What a voicing pays for each of its notes that would sit on the voice, for `voice` in theory.js */
+function offTheVoice(sung) {
+  const all = sung.reduce((n, s) => n + s.w, 0);
+  if (!all) return undefined;
+  return (p) => sung.reduce((n, s) => {
+    const by = p - s.p;
+    return n + (s.w / all) * (Math.abs(by) === 1 ? 7 : Math.abs(by) <= 2 ? 4 : by > 0 && by < 9 ? 1.5 : 0);
+  }, 0);
+}
+
+const BUSY = ['melody', 'fancy', 'tinkle'];
+
+/**
+ * Moves a part out of the voice's way. Notes a semitone from what's sung, in any octave, go to
+ * another chord note; ones on top of the voice go an octave down; everything is softer under it;
+ * and tunes and finger work wait for the gaps. A left hand below `lo` is a bass, and keeps its notes. notes: [{ t, d, p, v, chord, busy }].
+ */
+function makeRoom(notes, vocal, { ppq, lo, solo }) {
+  const out = [];
+  const kept = new Map(); // what's been struck at each moment
+  let k = 0;
+  const longest = vocal.reduce((n, v) => Math.max(n, v.d), 0);
+  for (const n of [...notes].sort((a, b) => a.t - b.t || a.p - b.p)) {
+    while (k < vocal.length && vocal[k].t + longest <= n.t) k++;
+    const with_ = [];
+    for (let i = k; i < vocal.length && vocal[i].t < n.t + n.d; i++) {
+      const s = vocal[i];
+      const over = Math.min(s.t + s.d, n.t + n.d) - Math.max(s.t, n.t);
+      if (over >= Math.min(ppq / 4, n.d / 2) && over > 0) with_.push(s);
+    }
+    const busy = BUSY.includes(n.style);
+    if (!with_.length) {
+      out.push(busy && solo ? { ...n, v: Math.min(127, n.v + 5) } : n); // its turn to be heard
+      continue;
+    }
+    // Off the beat, a second tune only gets in the way
+    if (busy && Math.abs(n.t / ppq - Math.round(n.t / ppq)) > 0.12) continue;
+    const semitone = (p) => with_.some((s) => [1, 11].includes(mod12(p - s.p)));
+    const onTop = (p) => with_.some((s) => Math.abs(p - s.p) <= 2);
+    const here = kept.get(n.t) ?? kept.set(n.t, []).get(n.t);
+    const free = (p) => !here.includes(p) && !semitone(p) && !onTop(p);
+    let { p } = n;
+    const left = n.p < lo;
+    if (!left && semitone(p) && n.chord && !n.chord.rest) {
+      const others = n.chord.iv.map((v) => near(mod12(n.chord.root + v), p)).filter((q) => q >= lo && free(q)).sort((a, b) => Math.abs(a - p) - Math.abs(b - p));
+      if (others.length) [p] = others;
+      else if (here.length) continue; // the rest of the chord says enough
+    }
+    if (onTop(p) && p - 12 >= lo && !here.includes(p - 12)) p -= 12;
+    here.push(p);
+    out.push({ ...n, p, v: Math.max(1, Math.round(n.v * (busy ? 0.78 : onTop(p) ? 0.8 : 0.9))) });
+  }
+  return out;
+}
+
+return { notesFromVoice, topLine, describeVocal, sungIn, roughness, ROUGH, offTheVoice, makeRoom };
+})();
 const engineModule = (() => {
 // Turns a song (chords, mood, groove, beat, parts, pedal) into notes and
 // controller moves. Pure: the same song always gives the same music.
 const { parseChord, detectKey, scaleOf, voice, near, mod12, parseProgression } = theoryModule;
 const { PIANO, BAND, DRUMS, DRUM_FAMILY, gauss, wander, swell } = feelModule;
 const { shapePart } = shapeModule;
+const { makeRoom, offTheVoice, sungIn } = vocalModule;
 const { INSTRUMENTS, MOODS, GROOVES, BEATS, DRUM_NOTES, STARTERS, playedIn } = presetsModule;
 
 const PPQ = 480;
@@ -908,7 +1159,10 @@ function lookOf(style, song) {
   return { style, mood: MOODS[S.mood], beatId, beat: BEATS[beatId], sixteenths: inSixteenths(BEATS[beatId]) };
 }
 
-/** Makes every part of the song. Everything in the result is in ticks. */
+/**
+ * Makes every part of the song. Everything in the result is in ticks. If the song has a `vocal`,
+ * [{ t, d, p }] in ticks and one note at a time, the parts leave room for it.
+ */
 function generate(song) {
   const mood = MOODS[song.mood];
   const groove = GROOVES[song.groove];
@@ -1013,6 +1267,7 @@ function makePart(part, ctx) {
       const lift = Math.round(mood.shift * 0.7);
       const notes = voice(c.chord, prev, {
         size: I.size, center: I.center + lift, lo: I.lo + Math.min(0, lift), hi: I.hi, open: mood.open && c.chord.iv.length > 2, rootless: false,
+        avoid: song.vocal?.length ? offTheVoice(sungIn(song.vocal, c.tick, c.end, PPQ).map((s) => ({ ...s, p: s.p - shift }))) : undefined,
       });
       prev = notes;
       chordPart(how, c, notes.map((n) => n + shift), I, shift, here, emit, rand, line);
@@ -1054,7 +1309,12 @@ function makePart(part, ctx) {
     const v = clamp(Math.round((base + phrase + L.v + line + n.lean) * (part.level / 100)), 1, 127);
     const p = Math.round(n.p);
     if (p < 0 || p > 127) continue;
-    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length });
+    notes.push({ t, d: Math.max(Math.round(end) - t, 0), p, v, limit: n.c ? n.c.end : length, c: n.c });
+  }
+  // The bass is far enough below a voice to stay as it is
+  if (song.vocal?.length && !I.drums && !I.bass) {
+    const style = (n) => (n.c?.look ? playedIn(n.c.look.style, part) : part).style;
+    notes = makeRoom(notes.map((n) => ({ ...n, chord: n.c?.chord, style: style(n) })), song.vocal, { ppq: PPQ, lo: I.lo + Math.min(0, part.octave * 12), solo: I.solo });
   }
   const pedalled = part.pedal && !I.drums;
   const moves = pedalled ? pedal(ctx) : [];
@@ -1065,7 +1325,7 @@ function makePart(part, ctx) {
       for (const n of notes) if (n.t < moves[i].t && n.t > moves[i - 1].t - ms(80)) n.d = Math.max(n.d, Math.min(n.limit, moves[i].t + Math.round(ms(25))) - n.t);
     }
   }
-  notes = tidy(notes.filter((n) => n.d >= 12).map(({ limit, ...n }) => n), length);
+  notes = tidy(notes.filter((n) => n.d >= 12).map(({ t, d, p, v }) => ({ t, d, p, v })), length);
 
   const { out } = song.pedal;
   // Held sounds get their player's swells, joins and breaths; strums are already played in
@@ -2520,9 +2780,10 @@ return { clockOf, hearTempo, tellTempo };
 const suggestModule = (() => {
 // Chords to add to a progression. They follow from the chords that are picked, lead into the one
 // that comes next, and keep to the key, the mood and how rich the chords around them are.
-const { parseChord, scaleOf, diatonic, usesFlats, noteName, mod12, overBass } = theoryModule;
+const { bassNames, parseChord, scaleOf, diatonic, detectKey, usesFlats, noteName, mod12, overBass } = theoryModule;
 const { MOODS } = presetsModule;
-const { songKey, barOf, rng } = engineModule;
+const { songKey, barOf, rng, PPQ } = engineModule;
+const { sungIn, roughness, ROUGH } = vocalModule;
 
 const EPS = 1e-6;
 const suffixOf = (n) => overBass(n).replace(/^[A-Ga-g](?:##?|bb?|♯|♭)?/, '');
@@ -2655,7 +2916,89 @@ function suggest(song, picked, take = 0) {
   return { chords: [...chords.slice(0, from), ...fresh, ...chords.slice(from)], from, count };
 }
 
-return { suggest };
+// The key of the chords and the tune together. Chords being tried may be in the wrong one.
+function keyWith(song, vocal) {
+  if (song.key && song.key !== 'auto') return songKey(song);
+  const items = song.chords.map((c) => ({ chord: parseChord(c.n), len: c.len }));
+  // The tune counts for as much as the chords do, note by note
+  const beats = (list) => list.reduce((n, x) => n + x.len * (x.chord && !x.chord.rest ? x.chord.iv.length : 0), 0);
+  const tune = vocal.map((n) => ({ chord: { root: mod12(n.p), iv: [0] }, len: n.d / PPQ }));
+  const share = beats(items) / Math.max(beats(tune), EPS);
+  const [first, ...rest] = items;
+  // detectKey looks at the first and last chord, so the tune goes in between
+  return detectKey([first, ...tune.map((x) => ({ ...x, len: x.len * share })), ...rest].filter(Boolean));
+}
+
+/**
+ * Changes chords so they go with a vocal, [{ t, d, p }] in ticks from the first chord. Lengths,
+ * timing and styles stay. Take 0 changes only the ones that rub. Any other take is an idea of its
+ * own for all of them, and still goes with the vocal. If several are picked, only those change.
+ * Returns { chords, changed }.
+ */
+function fitVocal(song, vocal, { repeat = 1, picked = [], take = 0 } = {}) {
+  const { chords } = song;
+  const key = keyWith(song, vocal);
+  const whole = chords.reduce((n, c) => n + c.len, 0) * PPQ;
+  const real = chords.map((c) => parseChord(c.n));
+  const only = picked.length > 1 ? new Set(picked) : null;
+  const rand = rng(take * 7919 + chords.length * 31 + 5);
+  const flats = usesFlats(key);
+  const scale = scaleOf(key);
+  const inKey = (c) => c.iv.every((v) => scale.includes(mod12(c.root + v)));
+  const words = [...new Set([...diatonic(key, chords.some((c) => /7|9|11|13/.test(c.n))), ...chords.filter((c, i) => real[i] && !real[i].rest && inKey(real[i])).map((c) => c.n)])];
+  const tones = (c) => c.iv.map((v) => mod12(c.root + v));
+
+  let at = 0;
+  const rows = chords.map((c, i) => {
+    const from = at + (i ? (c.nudge || 0) * PPQ : 0);
+    at += c.len * PPQ;
+    const was = real[i];
+    const stay = { n: c.n, chord: was, cost: 0 };
+    if (!was || was.rest || (only && !only.has(i))) return [stay];
+    const sung = Array.from({ length: repeat }, (_, k) => sungIn(vocal, k * whole + from, k * whole + at, PPQ)).flat();
+    const rough = roughness(was, sung);
+    if (!take && rough <= ROUGH) return [stay];
+    // The same root made softer comes before another chord altogether
+    const root = noteName(was.root, flats);
+    const list = [...new Set([...words, `${root}sus4`, `${root}sus2`])].filter((n) => overBass(n) !== overBass(c.n) || n === c.n);
+    // A note from outside the key may need a chord that is too: major, minor or a seventh, on any root
+    if (list.every((n) => roughness(parseChord(n), sung) > ROUGH)) {
+      const any = Array.from({ length: 12 }, (_, r) => ['', 'm', '7'].map((q) => bassNames(key)[r] + q)).flat();
+      list.push(...any.filter((n) => !list.includes(n) && roughness(parseChord(n), sung) <= ROUGH));
+    }
+    const mine = new Set(tones(was));
+    return [stay, ...list.filter((n) => n !== c.n).map((n) => {
+      const chord = parseChord(n);
+      const shared = tones(chord).filter((t) => mine.has(t)).length;
+      const far = chord.root === was.root ? 0.3 : shared >= 2 ? 0.45 : 0.9;
+      const odd = (kindOf(chord) === 'dim' ? 0.7 : 0) + (/sus/.test(n) ? (take ? 1 : 0.4) : 0) + 0.3 * tones(chord).filter((t) => !scale.includes(t)).length;
+      return { n, chord, cost: far * (take ? 0.5 : 1) + odd, rough: roughness(chord, sung) };
+    })].map((x) => {
+      const r = x.rough ?? rough;
+      // One you'd hear rub is only for when there's nothing else
+      return { ...x, cost: x.cost + r * 4 + (r > ROUGH ? 6 : 0) + (take ? rand() * 1.6 + (x.n === c.n ? 0.8 : 0) : 0) };
+    });
+  });
+
+  // The cheapest way through, chord to chord
+  const step = (a, b, i) => {
+    if (!a.chord || !b.chord || a.chord.rest || b.chord.rest) return 0;
+    if (a.n === b.n) return chords[i - 1].n === chords[i].n ? 0 : 0.9;
+    return -0.22 * MOVES[mod12(b.chord.root - a.chord.root)];
+  };
+  let lines = rows[0]?.map((x) => ({ line: [x], cost: x.cost })) ?? [];
+  for (let i = 1; i < rows.length; i++) {
+    lines = rows[i].map((x) => {
+      const best = lines.map((l) => ({ l, cost: l.cost + step(l.line.at(-1), x, i) })).reduce((a, b) => (b.cost < a.cost ? b : a));
+      return { line: [...best.l.line, x], cost: best.cost + x.cost };
+    });
+  }
+  const { line } = lines.reduce((a, b) => (b.cost < a.cost ? b : a), { line: [], cost: Infinity });
+  const out = chords.map((c, i) => ({ ...c, n: line[i].n }));
+  return { chords: out, changed: out.filter((c, i) => c.n !== chords[i].n).length };
+}
+
+return { suggest, fitVocal };
 })();
 const createModule = (() => {
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
@@ -2665,7 +3008,8 @@ const { parseChord, parseProgression, progressionText, diatonic, bassNames, keyN
 const { FADE_INPUTS } = shapeModule;
 const { INSTRUMENTS, STYLES, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS } = presetsModule;
 const { generate, starterSong, songKey, barOf, unitOf, PPQ } = engineModule;
-const { suggest } = suggestModule;
+const { suggest, fitVocal } = suggestModule;
+const { notesFromVoice, topLine, describeVocal, sungIn, roughness, ROUGH } = vocalModule;
 const { toMidi } = midiModule;
 
 const K = 960 / PPQ;
@@ -2715,9 +3059,26 @@ function createRebar(json) {
   return JSON.stringify(from.bar === to.bar && from.unit === to.unit ? s.chords : rebar(s.chords, from, to));
 }
 
+/** A vocal as notes, from the pitch track of a voice or from MIDI, and what was heard in words */
+function createHear(json) {
+  const { track, notes } = JSON.parse(json);
+  const heard = track ? notesFromVoice(track) : topLine(notes.map(([t, d, p, v]) => ({ t, d, p, v })));
+  return JSON.stringify({ notes: heard.map((n) => [n.t, n.d, n.p, n.v]), says: describeVocal(heard) });
+}
+
+const sung = (vocal) => (vocal ?? []).map(([t, d, p]) => ({ t: t / K, d: d / K, p }));
+
+/** The sketch's chords, moved to go with a vocal. Take 0 changes only what rubs; others are new ideas. */
+function createFitVocal(json) {
+  const { sketch, vocal, repeat, picked, take } = JSON.parse(json);
+  const { chords, changed } = fitVocal(sketch, sung(vocal), { repeat, picked, take });
+  const says = changed ? `Changed ${changed} chord${changed === 1 ? '' : 's'} to go with the vocal.` : take ? 'No other chords would suit the vocal here.' : 'The chords already go with the vocal, so none were changed.';
+  return JSON.stringify({ chords, says });
+}
+
 // The chords go round as many times as asked before anything is played, so no two rounds are the same
-function play(sketch, bpm, repeat = 1, used = []) {
-  const r = generate({ ...sketch, bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
+function play(sketch, bpm, repeat = 1, used = [], vocal = []) {
+  const r = generate({ ...sketch, vocal: sung(vocal), bpm, chords: Array.from({ length: repeat }, () => sketch.chords).flat() });
   // Parts with no channel of their own keep off the ones the song and the other parts are on
   const taken = new Set([...used, ...sketch.parts.map((p) => p.channel)]);
   const free = Array.from({ length: 16 }, (_, i) => i + 1).filter((c) => c !== 10 && !taken.has(c));
@@ -2726,8 +3087,11 @@ function play(sketch, bpm, repeat = 1, used = []) {
 }
 
 function createPlay(json) {
-  const { sketch, bpm, repeat, used } = JSON.parse(json);
-  const r = play(sketch, bpm, repeat, used);
+  const { sketch, bpm, repeat, used, vocal, room } = JSON.parse(json);
+  const r = play(sketch, bpm, repeat, used, room ? vocal : []);
+  const voice = sung(vocal);
+  // Each time round has its own words, so a chord rubs if it does in any of them
+  const rubs = (i) => r.chords.some((c, k) => k % sketch.chords.length === i && roughness(c.chord, sungIn(voice, c.tick, c.end, PPQ)) > ROUGH);
   const bar = barOf(sketch.beat);
   const { pedal, fades } = sketch;
   return JSON.stringify({
@@ -2735,7 +3099,7 @@ function createPlay(json) {
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
     basses: bassNames(songKey(sketch)),
-    chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
+    chords: r.chords.slice(0, sketch.chords.length).map((c, i) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n), rubs: rubs(i) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
       id: p.id, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,
@@ -2750,11 +3114,11 @@ function createPlay(json) {
 
 /** The bytes of a MIDI file: every part that isn't muted, or just the one with the id `only` */
 function createSave(json) {
-  const { sketch, bpm, repeat, only, used } = JSON.parse(json);
-  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used), { onlyPart: only ?? undefined })]);
+  const { sketch, bpm, repeat, only, used, vocal, room } = JSON.parse(json);
+  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used, room ? vocal : []), { onlyPart: only ?? undefined })]);
 }
 
-return { pedalNote, createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave };
+return { pedalNote, createAbout, createStart, createSuggest, createRead, createRebar, createHear, createFitVocal, createPlay, createSave };
 })();
 const fitModule = (() => {
 // Works out the chords of MIDI that's already there, so new parts can be added that fit it.
@@ -4091,7 +4455,7 @@ const { describe } = reportModule;
 const { hearTempo, tellTempo } = tempoModule;
 const { songFile } = midiModule;
 const { readMidi, guessInstrument } = readModule;
-const { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } = createModule;
+const { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave, createHear, createFitVocal } = createModule;
 const { fitSketch } = fitModule;
 const { diatonic, bassNames, keyName, overBass, parseChord } = theoryModule;
 const { listen, chordText, useChords, placeChords, describeListening } = listenModule;
@@ -4176,6 +4540,8 @@ const rebar = (json) => createRebar(json);
 const play = (json) => createPlay(json);
 const saveMade = (json) => createSave(json);
 const fit = (json) => fitSketch(json);
+const hearVocal = (json) => createHear(json);
+const fitVocal = (json) => createFitVocal(json);
 
 // The Accompany page: what a new part can be, what the track is, and the part itself
 const named = (table) => Object.entries(table).map(([id, v]) => ({ id, name: v.name }));
@@ -4221,6 +4587,6 @@ function addPart(json) {
   return JSON.stringify({ line: lineFor(ask.want), notes: flatNotes(r.notes), cc: flatCc(r.cc), says: r.says });
 }
 
-return { about, fix, tempo, open, save, mix, master, roles, goals, choices, start, suggest, read, rebar, play, saveMade, fit, accompanists, listenTo, addPart };
+return { about, fix, tempo, open, save, mix, master, roles, goals, choices, start, suggest, read, rebar, play, saveMade, fit, hearVocal, fitVocal, accompanists, listenTo, addPart };
 })();
 globalThis.midigen = pluginModule;

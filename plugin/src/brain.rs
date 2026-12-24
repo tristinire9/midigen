@@ -1,6 +1,7 @@
 //! Runs Midigen's repair engine, the same script as the desktop app, on a thread of its own.
 use crate::accompany::{self, Band, Reading};
-use crate::create::{self, Choices, Made, Sketch};
+use crate::create::{self, Choices, Made, Sketch, Vocal};
+use crate::desk::Strip;
 use crate::player::{Event, Kind, Score, bit};
 use crate::song::{BEND, Heard, Listener, PRESSURE, Part, Song, Tempo};
 use crossbeam::channel::{Receiver, RecvTimeoutError};
@@ -259,6 +260,15 @@ impl Default for Shared {
     }
 }
 
+/// Where a vocal is heard
+#[derive(Clone)]
+pub enum Voice {
+    /// Sound, on a channel with Midigen Mix
+    Sound(Arc<Strip>),
+    /// MIDI, on this channel
+    Midi(u8),
+}
+
 pub enum Job {
     Open(PathBuf),
     Save(PathBuf),
@@ -266,6 +276,10 @@ pub enum Job {
     Start(String),
     /// Add chords that go with these ones; each take is another idea
     Suggest(Vec<usize>, u32),
+    /// Go with a vocal, or with none
+    Vocal(Option<Voice>),
+    /// Fit the chords to the vocal: these ones if there are several, or all. Take 0 changes only what clashes.
+    FitVocal(Vec<usize>, u32),
     /// Read the chords of the parts that are there, for new ones to go with them
     Fit,
     /// Chords, as typed
@@ -340,6 +354,9 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         }
 
         let used: Vec<u8> = song.lock().unwrap().parts.iter().map(|p| p.channel).collect();
+        if let Ok(Job::Vocal(from)) = &job {
+            vocal(&engine, from.as_ref(), &song, &sketch, &shared);
+        }
         create_job(&engine, &job, &sketch, &shared, &used);
         let mut fresh = false;
 
@@ -391,10 +408,12 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             let (bpm, from) = if listener.listening() && made_for.1 > 0.0 { (made_for.1, made_for.2) } else { (shared.bpm().unwrap_or(tune.bpm), (s.bar - 1).max(0) * shared.bar()) };
             // Starting elsewhere needs nothing new, unless the sketch changed too
             let from = if s.rev != made_for.0 { (s.bar - 1).max(0) * shared.bar() } else { from };
-            if (s.rev, bpm) != (made_for.0, made_for.1) || made_off != used {
+            // A vocal stays where it is in the song, so starting elsewhere puts other words over the chords
+            let moved = s.vocal.is_some() && from != made_for.2;
+            if (s.rev, bpm) != (made_for.0, made_for.1) || made_off != used || moved {
                 fresh = true;
                 made_off = used;
-                match engine.make(tune, bpm, s.repeat.clamp(1, 64), &made_off) {
+                match engine.make(tune, bpm, s.repeat.clamp(1, 64), &made_off, &s.sung(from)) {
                     Ok(m) => made = Some(Arc::new(m)),
                     Err(e) => shared.view.lock().unwrap().create_says = format!("That couldn’t be made: {e}"),
                 }
@@ -455,6 +474,36 @@ fn fit(engine: &Engine, song: &Song, parts: &[Repaired], sketch: &Mutex<Sketch>,
     shared.view.lock().unwrap().create_says = says.unwrap_or_else(|e| format!("That didn’t work: {e}"));
 }
 
+/// Hears a vocal, for the Create page to go with
+fn vocal(engine: &Engine, from: Option<&Voice>, song: &Mutex<Song>, sketch: &Mutex<Sketch>, shared: &Shared) {
+    // Copied out first, so nothing waits for the engine
+    let heard = from.map(|v| match v {
+        Voice::Sound(strip) => {
+            let sung = strip.sung.lock().unwrap().clone();
+            (strip.name(), engine.hear_voice(&sung))
+        }
+        Voice::Midi(channel) => {
+            let part = song.lock().unwrap().parts.iter().find(|p| p.channel == *channel).cloned().unwrap_or(Part::new(*channel));
+            let notes = part.edit.as_ref().filter(|e| e.on).map_or_else(|| part.notes.clone(), |e| e.tidy());
+            (part.name, engine.hear_line(&notes))
+        }
+    });
+    let mut s = sketch.lock().unwrap();
+    let room = s.vocal.as_ref().is_none_or(|v| v.room);
+    let mut says = String::new();
+    s.vocal = match heard {
+        None => None,
+        Some((name, Ok(m))) => Some(Vocal { name, notes: m.notes, says: m.says, room }),
+        Some((name, Err(e))) => {
+            says = format!("{name} couldn’t be heard: {e}");
+            s.vocal.take()
+        }
+    };
+    s.touch();
+    drop(s);
+    shared.view.lock().unwrap().create_says = says;
+}
+
 /// Does what the Create page asked for
 fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, shared: &Shared, used: &[u8]) {
     let now = sketch.lock().unwrap().clone();
@@ -468,9 +517,10 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
         }
     };
     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let over = now.sung((now.bar - 1).max(0) * shared.bar());
     let write = |only, path: &PathBuf| {
         let tune = now.tune.as_ref().ok_or("There’s nothing to save yet")?;
-        engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only, used).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
+        engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only, used, &over).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
     };
     let says: Result<String, String> = match (job, &now.tune) {
         (Ok(Job::Start(id)), _) => engine.start(id).map(|t| {
@@ -490,6 +540,21 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
                     drop(s);
                     shared.view.lock().unwrap().added = Some((r.from, r.count));
                     Ok(String::new())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        (Ok(Job::FitVocal(picked, take)), _) => {
+            let mut s = sketch.lock().unwrap();
+            let (over, repeat) = (s.sung((s.bar - 1).max(0) * shared.bar()), s.repeat.clamp(1, 64));
+            let Some(t) = &mut s.tune else { return };
+            match engine.fit_vocal(t, repeat, &over, picked, *take) {
+                Ok(r) => {
+                    if r.chords != t.chords {
+                        t.chords = r.chords;
+                        s.touch();
+                    }
+                    Ok(r.says)
                 }
                 Err(e) => Err(e),
             }
@@ -515,7 +580,7 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
         }
         (Ok(Job::SaveMade(path, only)), _) => write(*only, path).map(|_| format!("Saved {}. Drag it into your song.", name(path))),
         (Ok(Job::SaveEach(folder)), Some(t)) => (|| {
-            let made = engine.make(t, bpm(&now), 1, used)?;
+            let made = engine.make(t, bpm(&now), 1, used, &over)?;
             let live: Vec<_> = made.parts.iter().filter(|p| !p.mute).collect();
             for (i, p) in live.iter().enumerate() {
                 let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect::<String>().trim().replace(' ', "-").to_lowercase();

@@ -19,6 +19,7 @@ mod leave;
 pub mod meter;
 mod mixpage;
 pub mod player;
+pub mod sing;
 pub mod song;
 pub mod window;
 

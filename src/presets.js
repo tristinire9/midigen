@@ -124,6 +124,8 @@ export const BEATS = {
     kit: { kick: 'X.....x.X.....x.', rim: 'X..x..x...x..x....x...x..x..x...', hat: 'x.x.x.x.x.x.x.x.' } },
   reggae: { name: 'Reggae', meter: [4, 4], comp: '....X-......X-..', bass: '..x-X-..x---x-..',
     kit: { kick: '........X.......', rim: '........X.......', hat: 'x.x.X.x.x.x.X.x.' } },
+  film: { name: 'Film drums', meter: [4, 4], comp: 'X--x--x-X--x--x-', bass: 'X-------X-----x-',
+    kit: { kick: 'X.......X.......', tom: 'x..x..x.x..x..xx' } },
   jazz: { name: 'Jazz ride', meter: [4, 4], comp: 'X-----x---------..x---------x---', bass: 'X---x---X---x---',
     kit: { ride: 'X...X.x.X...X.x.', pedalhat: '....x.......x...', kick: 'x...............' } },
   waltz: { name: 'Waltz', meter: [3, 4], comp: 'X---x---x---', bass: 'X-----------',
@@ -132,7 +134,7 @@ export const BEATS = {
     kit: { kick: 'X.........x.', snare: '......X.....', hat: 'X.x.x.X.x.x.' } },
 };
 
-export const DRUM_NOTES = { kick: 36, rim: 37, snare: 38, clap: 39, hat: 42, pedalhat: 44, openhat: 46, ride: 51, crash: 49 };
+export const DRUM_NOTES = { kick: 36, rim: 37, snare: 38, clap: 39, tom: 41, hat: 42, pedalhat: 44, openhat: 46, ride: 51, crash: 49 };
 
 export const PEDAL_INPUTS = [
   { cc: 64, name: 'Sustain, the usual one' },
@@ -153,8 +155,28 @@ export const STARTERS = {
     parts: [part('epiano', 'comp'), part('bass', 'follow'), part('drums', 'kit', 1, 90)] },
   house: { name: 'House stabs', bpm: 124, mood: 'energetic', groove: 'straight', beat: 'house', text: 'Am7 | Fmaj7 | Cmaj7 | G',
     parts: [part('piano', 'comp', 2), part('synthbass', 'follow'), part('pluck', 'arpUp', 2, 80), part('drums', 'kit')] },
-  cinema: { name: 'Film score', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
+  cinema: { name: 'Cinematic, sweeping', bpm: 90, mood: 'epic', groove: 'straight', beat: 'ballad', text: 'Dm | Bb | F | C | Dm | Bb | Gm | A',
     parts: [part('strings', 'hold'), part('piano', 'arpUpDown', 2, 85), part('synthbass', 'roots', 1, 90)] },
+  intimate: { name: 'Cinematic, intimate', bpm: 68, mood: 'sad', groove: 'straight', beat: 'ballad', text: 'Am | F | C | G/B | Am | F | Dm | E',
+    parts: [part('piano', 'light'), part('strings', 'hold', 0, 75), part('bass', 'roots', 0, 85)] },
+  suspense: { name: 'Cinematic, suspense', bpm: 104, mood: 'tense', groove: 'straight', beat: 'film', text: 'Cm | Ab | Fm | G | Cm | Db | Fm | G7',
+    parts: [part('strings', 'short', 2), part('piano', 'tinkle', 0, 80), part('synthbass', 'octaves', 1, 90), part('drums', 'light', 1, 80)] },
+  trailer: { name: 'Cinematic, trailer', bpm: 140, mood: 'epic', groove: 'straight', beat: 'film', text: 'Em | C | G | D | Em | C | Am | B',
+    parts: [part('strings', 'build', 2), part('brass', 'hold', 1, 105), part('piano', 'pulse', 1, 85), part('synthbass', 'follow', 1, 105), part('drums', 'kit', 2, 115)] },
+  ambient: { name: 'Ambient', bpm: 64, mood: 'dreamy', groove: 'straight', beat: 'ballad', text: 'Fmaj9 | Cmaj7 | Am9 | Gsus4',
+    parts: [part('pad', 'hold', 0), part('piano', 'tinkle', 0, 80), part('synthbass', 'roots', 0, 75)] },
+  synthwave: { name: 'Synthwave', bpm: 104, mood: 'energetic', groove: 'straight', beat: 'rock', text: 'Am | F | C | G',
+    parts: [part('synthbass', 'octaves', 2), part('pad', 'hold'), part('pluck', 'arpUpDown', 2, 85), part('drums', 'kit')] },
+  folk: { name: 'Acoustic folk', bpm: 96, mood: 'happy', groove: 'lightSwing', beat: 'pop', text: 'G | D/F# | Em | C | G | C | D | G',
+    parts: [part('guitar', 'strum'), part('piano', 'light', 0, 75), part('bass', 'rootFifth'), part('drums', 'light', 1, 70)] },
+  soul: { name: 'Soul ballad', bpm: 66, mood: 'romantic', groove: 'straight', beat: 'sixeight', text: 'Cmaj7 | Em7 | Fmaj7 | G7 | Am7 | Dm7 | Fmaj7 | G7',
+    parts: [part('epiano', 'ballad'), part('organ', 'hold', 1, 70), part('bass', 'follow'), part('drums', 'kit', 1, 80)] },
+  jazz: { name: 'Jazz trio', bpm: 140, mood: 'chill', groove: 'swing', beat: 'jazz', text: 'Dm9 | G13 | Cmaj9 | A7b9 | Dm9 | G13 | Em7 | A7',
+    parts: [part('piano', 'comp'), part('bass', 'walking'), part('drums', 'kit', 1, 80)] },
+  funk: { name: 'Funk', bpm: 104, mood: 'energetic', groove: 'swing16', beat: 'funk', text: 'Em9 | A13 | Em9 | A13',
+    parts: [part('epiano', 'comp', 2), part('guitar', 'short', 2, 75), part('bass', 'follow', 2), part('drums', 'kit', 2)] },
+  reggae: { name: 'Reggae', bpm: 76, mood: 'happy', groove: 'shuffle', beat: 'reggae', text: 'G | C | D | C',
+    parts: [part('guitar', 'comp'), part('organ', 'comp', 1, 75), part('bass', 'follow'), part('drums', 'kit')] },
   bossa: { name: 'Bossa trio', bpm: 132, mood: 'chill', groove: 'straight', beat: 'bossa', text: 'Dm7 | G7 | Cmaj7 | A7b13 | Dm7 | G7 | Cmaj7 | Cmaj7',
     parts: [part('guitar', 'comp'), part('bass', 'rootFifth'), part('drums', 'kit', 1, 70)] },
   waltz: { name: 'Slow waltz', bpm: 96, mood: 'dreamy', groove: 'straight', beat: 'waltz', text: 'Gmaj7 | Dmaj7 | Gmaj7 | Dmaj7',

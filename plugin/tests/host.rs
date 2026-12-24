@@ -427,7 +427,7 @@ fn plays_a_sketch_from_the_create_page() {
     let e = Engine::new().unwrap();
     let mut tune = e.start("lateNight").unwrap();
     tune.chords.truncate(4);
-    let made = e.make(&tune, BPM, 1, &[]).unwrap();
+    let made = e.make(&tune, BPM, 1, &[], &Default::default()).unwrap();
     let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
     let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("sketch").is_some()).expect("the sketch is saved");
     fields["sketch"] = serde_json::to_string(&Sketch { tune: Some(tune), bar: 2, ..Default::default() }).unwrap().into();
@@ -646,15 +646,17 @@ impl Daw {
                 let bus = |sides: *mut *mut f32| AudioBusBuffers { numChannels: 2, silenceFlags: 0, __field0: AudioBusBuffers__type0 { channelBuffers32: sides } };
                 let (mut i, mut o) = (bus(from.as_mut_ptr()), bus(to.as_mut_ptr()));
                 let mut time: ProcessContext = std::mem::zeroed();
-                time.state = ProcessContext_::StatesAndFlags_::kPlaying as u32;
+                use ProcessContext_::StatesAndFlags_ as F;
+                time.state = (F::kPlaying | F::kTempoValid | F::kProjectTimeMusicValid) as u32;
                 (time.sampleRate, time.projectTimeSamples) = (RATE, (b * BLOCK) as i64);
+                (time.tempo, time.projectTimeMusic) = (BPM, (b * BLOCK) as f64 / RATE * BPM / 60.0);
                 let mut data: ProcessData = std::mem::zeroed();
                 (data.numSamples, data.numInputs, data.numOutputs, data.inputs, data.outputs, data.processContext) = (BLOCK as i32, 1, 1, &mut i, &mut o, &mut time);
                 assert_eq!(self.audio.process(&mut data), kResultOk);
             }
             assert!(left == one && right == two, "the sound is left alone");
             if b % 90 == 0 {
-                std::thread::sleep(Duration::from_millis(35)); // a real song goes by slower than this
+                std::thread::sleep(Duration::from_millis(150)); // a real song goes by slower than this
             }
         }
     }
@@ -905,6 +907,49 @@ fn mix_window() {
         shoot("m5-master-ticked");
         view.removed();
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "opens a window"]
+fn vocal_window() {
+    // A singer over the first sketch: eight bars at 100 BPM, with a clash or two
+    let tune = [(0.0, 2.0, 65), (2.0, 1.5, 69), (4.0, 3.0, 72), (8.0, 1.0, 64), (9.0, 2.5, 65), (12.0, 3.5, 68), (16.0, 3.0, 69), (20.0, 3.0, 71), (24.0, 3.5, 67)];
+    let sing = move |t: f64| {
+        let beat = t * BPM / 60.0;
+        let Some((from, long, key)) = tune.iter().find(|n| (n.0..n.0 + n.1).contains(&beat)) else { return 0.0 };
+        let hz = 440.0 * 2f64.powf((*key as f64 - 69.0) / 12.0);
+        let edge = ((beat - from).min(from + long - beat) * 20.0).min(1.0);
+        // The pitch wavers, by its phase
+        (1..16).map(|k| ((t * hz + 0.3 * (t * 34.0).sin()) * k as f64 * std::f64::consts::TAU).sin() / k as f64).sum::<f64>() * 0.15 * edge
+    };
+    let h = Daw::new();
+    h.on();
+    let vocal = listen("Lead Vocal", false, true, 1.0).0;
+    let view = unsafe { ComPtr::from_raw(h.edit.createView(ViewType::kEditor)) }.unwrap();
+    let frame = Frame::open(&view);
+    let dir = std::env::var("SHOTS").unwrap_or(".".into());
+    let shoot = |name: &str| {
+        frame.rest(1500);
+        assert!(std::process::Command::new("import").args(["-window", "root", &format!("{dir}/{name}.png")]).status().unwrap().success());
+    };
+    vocal.sound(18.0, sing);
+    h.play(&vec![], 0.0, 0.1, false);
+    // Where to click, as "x,y" and "x,y>x,y" for a drag
+    for (i, at) in std::env::var("CLICKS").unwrap_or("280,170".into()).split_whitespace().enumerate() {
+        let point = |p: &str| p.split_once(',').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap())).unwrap();
+        let (a, b) = at.split_once('>').map_or_else(|| (point(at), None), |(a, b)| (point(a), Some(point(b))));
+        let mut args = vec!["mousemove".to_string(), a.0.to_string(), a.1.to_string(), "sleep".into(), "0.2".into(), "mousedown".into(), "1".into(), "sleep".into(), "0.15".into()];
+        if let Some(b) = b {
+            for k in 1..=12 {
+                args.extend(["mousemove".into(), (a.0 + (b.0 - a.0) * k / 12).to_string(), (a.1 + (b.1 - a.1) * k / 12).to_string(), "sleep".into(), "0.05".into()]);
+            }
+        }
+        args.extend(["mouseup".into(), "1".into()]);
+        std::process::Command::new("xdotool").args(&args).status().unwrap();
+        shoot(&format!("v{i}"));
+    }
+    unsafe { view.removed() };
 }
 
 #[cfg(target_os = "linux")]

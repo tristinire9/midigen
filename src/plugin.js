@@ -7,7 +7,7 @@ import { describe } from './report.js';
 import { hearTempo, tellTempo } from './tempo.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
-import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave } from './create.js';
+import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave, createHear, createFitVocal } from './create.js';
 import { fitSketch } from './fit.js';
 import { diatonic, bassNames, keyName, overBass, parseChord } from './theory.js';
 import { listen, chordText, useChords, placeChords, describeListening } from './listen.js';
@@ -92,6 +92,8 @@ export const rebar = (json) => createRebar(json);
 export const play = (json) => createPlay(json);
 export const saveMade = (json) => createSave(json);
 export const fit = (json) => fitSketch(json);
+export const hearVocal = (json) => createHear(json);
+export const fitVocal = (json) => createFitVocal(json);
 
 // The Accompany page: what a new part can be, what the track is, and the part itself
 const named = (table) => Object.entries(table).map(([id, v]) => ({ id, name: v.name }));
