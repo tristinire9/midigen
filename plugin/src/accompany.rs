@@ -124,9 +124,15 @@ fn bar(song: &Song) -> i32 {
 
 /// What the engine needs to hear the track. `parts` is what each of the song's parts plays.
 fn track(song: &Song, parts: &[Repaired], pedal: u8) -> Result<serde_json::Value, String> {
+    if let Some(v) = song.tune() {
+        let end = v.notes.iter().map(|n| n[0] + n[1]).max().ok_or(if v.says.is_empty() { "Listening to it…" } else { &v.says })?;
+        let bar = bar(song);
+        return Ok(json!({ "parts": [], "tune": v.notes, "bar": bar, "meter": song.meter, "length": (end + bar - 1) / bar * bar, "pedalIn": pedal, "chords": song.chords, "own": song.own }));
+    }
     let chosen: Vec<_> = song.parts.iter().zip(parts).filter(|(p, r)| p.recipe.is_none() && !r.notes.is_empty() && (song.template == 0 || song.template == p.channel)).collect();
     if chosen.is_empty() {
-        return Err("There’s nothing on that track yet. Play it once, or pick another.".into());
+        let none = song.parts.iter().all(|p| p.recipe.is_some());
+        return Err(if none { "Pick your vocal under Go with, once you’ve played the song through." } else { "There’s nothing on that track yet. Play it once, or pick another." }.into());
     }
     let end = chosen.iter().flat_map(|(_, r)| r.notes.iter().map(|n| n[0] + n[1])).max().unwrap_or(0);
     let bar = bar(song);
@@ -147,7 +153,34 @@ pub fn playing(song: &Song, repaired: &[Repaired], fixed: bool) -> Vec<Repaired>
     list
 }
 
+/// Keeps a tune that's played as MIDI in step with its track. Returns whether it changed.
+pub fn retune(engine: &Engine, song: &Mutex<Song>, now: &Song, repaired: &[Repaired], fixed: bool) -> bool {
+    let Some(v) = now.vocal.as_ref().filter(|v| v.channel != 0) else { return false };
+    let list = playing(now, repaired, fixed);
+    let Some((_, r)) = now.parts.iter().zip(&list).find(|(p, _)| p.channel == v.channel) else { return false };
+    let Ok(m) = engine.hear_line(&r.notes) else { return false };
+    if m.notes == v.notes && m.says == v.says {
+        return false;
+    }
+    let mut real = song.lock().unwrap();
+    let Some(w) = real.vocal.as_mut().filter(|w| w.channel == v.channel) else { return false };
+    (w.notes, w.says) = (m.notes, m.says);
+    real.hand = fresh();
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Suited {
+    pub chords: Vec<Laid>,
+    pub says: String,
+}
+
 impl Engine {
+    /// Chords laid out along a tune, changed to go with it. Take 0 changes only the ones that clash.
+    pub fn suit(&self, chords: &[Laid], tune: &[[i32; 4]], picked: &[usize], take: u32) -> Result<Suited, String> {
+        self.ask("suitTune", json!({ "chords": chords, "tune": tune, "picked": picked, "take": take }).to_string())
+    }
+
     pub fn band(&self) -> Result<Band, String> {
         self.ask("accompanists", String::new())
     }
@@ -164,6 +197,10 @@ impl Engine {
         let others: Vec<_> = song.parts.iter().zip(parts).filter(|(p, r)| p.channel != channel && !template(p) && r.inst != "drums" && !r.notes.is_empty()).collect();
         ask["want"] = json!({ "inst": want.inst, "mood": want.mood, "style": want.style, "line": want.line, "density": want.density, "octave": want.octave, "seed": want.seed });
         ask["others"] = others.iter().map(|(_, r)| json!(r.notes)).collect();
+        // With everything there is to go with, that includes what's sung
+        if let Some(v) = song.vocal.as_ref().filter(|v| song.template == 0 && v.channel == 0) {
+            ask["others"].as_array_mut().into_iter().for_each(|o| o.push(json!(v.notes)));
+        }
         ask["bass"] = others.iter().any(|(p, _)| is_bass(&p.inst)).into();
         ask["tempos"] = json!(song.tempos);
         ask["fadeCc"] = song.fade_cc.into();
@@ -183,7 +220,7 @@ pub fn follow(engine: &Engine, song: &Mutex<Song>, now: &Song, repaired: &[Repai
     let mut list = playing(now, repaired, fixed);
     let heard = match track(now, &list, pedal) {
         // The same music and chords give the same number, which is never 0
-        Ok(t) => t.to_string().bytes().fold(2_166_136_261, |h: u32, b| (h ^ b as u32).wrapping_mul(16_777_619)) | 1,
+        Ok(t) => format!("{t}{}", if now.template == 0 { json!(now.vocal.as_ref().filter(|v| v.channel == 0).map(|v| &v.notes)).to_string() } else { String::new() }).bytes().fold(2_166_136_261, |h: u32, b| (h ^ b as u32).wrapping_mul(16_777_619)) | 1,
         Err(e) => {
             let mut v = shared.view.lock().unwrap();
             (v.reading, v.band_says) = (None, e);

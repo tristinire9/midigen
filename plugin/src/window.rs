@@ -230,7 +230,7 @@ fn menu(ui: &mut egui::Ui, list: &[Page]) -> Option<Page> {
             for page in row {
                 let (name, about) = match page {
                 Page::Create => ("Create", "Chords into parts that sound played, with pedal and swells."),
-                Page::Accompany => ("Accompany", "A bass, strings or more, written to go with a track you have."),
+                Page::Accompany => ("Accompany", "A bass, strings or more, written to go with a vocal or track you have."),
                 Page::Edit => ("Edit", "Change notes, and draw how they swell, bend and ring."),
                 Page::Fix => ("Fix MIDI", "Tidy the timing, pedal and fades of your MIDI together."),
                 Page::Mix => ("Mix", "Pointers for the tracks you’ve selected: level, EQ, compression and stereo."),

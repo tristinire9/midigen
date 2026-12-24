@@ -3209,6 +3209,19 @@ function keyWith(song, vocal) {
 }
 
 /**
+ * Chords for a tune that has none, one to a bar: a plain progression in its key, changed wherever
+ * that would rub. vocal: [{ t, d, p }] in ticks from the first bar; beats: quarter notes in a bar.
+ * Returns their names.
+ */
+function chordsFor(vocal, key, bars, beats) {
+  const own = diatonic(key);
+  const on = (step) => own.find((n) => parseChord(n).root === mod12(key.tonic + step)) ?? own[0];
+  const round = key.mode === 'minor' ? [0, 8, 3, 10] : [0, 9, 5, 7];
+  const chords = Array.from({ length: bars }, (_, i) => ({ n: on(bars > 1 && i === bars - 1 ? 0 : round[i % 4]), len: beats }));
+  return fitVocal({ chords }, vocal).chords.map((c) => c.n);
+}
+
+/**
  * Changes chords so they go with a vocal, [{ t, d, p }] in ticks from the first chord. Lengths,
  * timing and styles stay. Take 0 changes only the ones that rub. Any other take is an idea of its
  * own for all of them, and still goes with the vocal. If several are picked, only those change.
@@ -3277,7 +3290,7 @@ function fitVocal(song, vocal, { repeat = 1, picked = [], take = 0 } = {}) {
   return { chords: out, changed: out.filter((c, i) => c.n !== chords[i].n).length };
 }
 
-return { suggest, fitVocal };
+return { suggest, chordsFor, fitVocal };
 })();
 const createModule = (() => {
 // The Create page, as the Studio One plug-in asks for it. JSON text in and out, and times at
@@ -3345,14 +3358,29 @@ function createHear(json) {
   return JSON.stringify({ notes: heard.map((n) => [n.t, n.d, n.p, n.v]), says: describeVocal(heard) });
 }
 
+/** A vocal as the engine counts it, from the tick its first chord is at */
+const inSketch = (vocal, from) => sung(vocal.filter(([t, d]) => t + d > from).map(([t, d, p]) => [t - from, d, p]));
+
+/** Chords laid out along a tune, [{ n, from, to, style }], changed to go with it. Takes are as below. */
+function createSuitTune(json) {
+  const { chords, tune, picked, take } = JSON.parse(json);
+  const beats = chords.map((c) => ({ n: c.n, len: (c.to - c.from) / (PPQ * K) }));
+  const r = fitVocal({ chords: beats }, inSketch(tune, chords[0]?.from ?? 0), { picked, take });
+  return JSON.stringify({ chords: chords.map((c, i) => ({ ...c, n: r.chords[i].n })), says: tellFit(r.changed, take) });
+}
+
 const sung = (vocal) => (vocal ?? []).map(([t, d, p]) => ({ t: t / K, d: d / K, p }));
 
 /** The sketch's chords, moved to go with a vocal. Take 0 changes only what rubs; others are new ideas. */
 function createFitVocal(json) {
   const { sketch, vocal, repeat, picked, take } = JSON.parse(json);
   const { chords, changed } = fitVocal(sketch, sung(vocal), { repeat, picked, take });
-  const says = changed ? `Changed ${changed} chord${changed === 1 ? '' : 's'} to go with the vocal.` : take ? 'No other chords would suit the vocal here.' : 'The chords already go with the vocal, so none were changed.';
-  return JSON.stringify({ chords, says });
+  return JSON.stringify({ chords, says: tellFit(changed, take) });
+}
+
+/** What fitting chords to a vocal came to, in words. Empty if any changed, as that can be seen. */
+function tellFit(changed, take) {
+  return changed ? '' : take ? 'No other chords would suit the vocal here.' : 'The chords already go with the vocal, so none were changed.';
 }
 
 // The chords go round as many times as asked before anything is played, so no two rounds are the same
@@ -3366,8 +3394,8 @@ function play(sketch, bpm, repeat = 1, used = [], vocal = []) {
 }
 
 function createPlay(json) {
-  const { sketch, bpm, repeat, used, vocal, room } = JSON.parse(json);
-  const r = play(sketch, bpm, repeat, used, room ? vocal : []);
+  const { sketch, bpm, repeat, used, vocal } = JSON.parse(json);
+  const r = play(sketch, bpm, repeat, used, vocal);
   const voice = sung(vocal);
   // Each time round has its own words, so a chord rubs if it does in any of them
   const rubs = (i) => r.chords.some((c, k) => k % sketch.chords.length === i && roughness(c.chord, sungIn(voice, c.tick, c.end, PPQ)) > ROUGH);
@@ -3393,11 +3421,11 @@ function createPlay(json) {
 
 /** The bytes of a MIDI file: every part that isn't muted, or just the one with the id `only` */
 function createSave(json) {
-  const { sketch, bpm, repeat, only, used, vocal, room } = JSON.parse(json);
-  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used, room ? vocal : []), { onlyPart: only ?? undefined })]);
+  const { sketch, bpm, repeat, only, used, vocal } = JSON.parse(json);
+  return JSON.stringify([...toMidi(play(sketch, bpm, repeat, used, vocal), { onlyPart: only ?? undefined })]);
 }
 
-return { pedalNote, createAbout, createStart, createSuggest, createRead, createRebar, createHear, createFitVocal, createPlay, createSave };
+return { pedalNote, createAbout, createStart, createSuggest, createRead, createRebar, createHear, inSketch, createSuitTune, createFitVocal, tellFit, createPlay, createSave };
 })();
 const listenModule = (() => {
 // Listens to MIDI that's already there: its chords, key, tune, touch, pedal and timing, so a new

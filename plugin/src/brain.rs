@@ -1,9 +1,10 @@
 //! Runs Midigen's repair engine, the same script as the desktop app, on a thread of its own.
-use crate::accompany::{self, Band, Reading};
-use crate::create::{self, Choices, Made, Sketch, Vocal};
+use crate::accompany::{self, Band, Reading, Suited};
+use crate::create::{self, Choices, Made, Sketch};
 use crate::desk::Strip;
+use crate::laid::Laid;
 use crate::player::{Event, Kind, Score, bit};
-use crate::song::{BEND, Heard, Listener, PRESSURE, Part, Song, Tempo};
+use crate::song::{BEND, Heard, Listener, PRESSURE, Part, Song, Tempo, Vocal};
 use crossbeam::channel::{Receiver, RecvTimeoutError};
 use crossbeam::queue::ArrayQueue;
 use rquickjs::{CatchResultExt, Context, Function, Object, Runtime};
@@ -246,6 +247,8 @@ pub struct View {
     /// For the Accompany page: its choices, what it heard, and what went wrong or was saved
     pub band: Option<Arc<Band>>,
     pub reading: Option<Arc<Reading>>,
+    /// Its chords, just fitted to the tune, for the page to take up
+    pub suited: Option<Suited>,
     pub band_says: String,
     /// The parts as repaired, by channel, and as the edit page starts from
     pub fixed: Arc<Vec<(u8, Repaired)>>,
@@ -260,15 +263,6 @@ impl Default for Shared {
     }
 }
 
-/// Where a vocal is heard
-#[derive(Clone)]
-pub enum Voice {
-    /// Sound, on a channel with Midigen Mix
-    Sound(Arc<Strip>),
-    /// MIDI, on this channel
-    Midi(u8),
-}
-
 pub enum Job {
     Open(PathBuf),
     Save(PathBuf),
@@ -276,8 +270,10 @@ pub enum Job {
     Start(String),
     /// Add chords that go with these ones; each take is another idea
     Suggest(Vec<usize>, u32),
-    /// Go with a vocal, or with none
-    Vocal(Option<Voice>),
+    /// Hear what was sung on a channel with Midigen Mix
+    Vocal(Arc<Strip>),
+    /// Fit these chords to the tune the Accompany page goes with: the ones picked, or all. Takes are as below.
+    Suit(Vec<Laid>, Vec<usize>, u32),
     /// Fit the chords to the vocal: these ones if there are several, or all. Take 0 changes only what clashes.
     FitVocal(Vec<usize>, u32),
     /// Read the chords of the parts that are there, for new ones to go with them
@@ -319,6 +315,7 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
     let mut fixed = Score::default();
     // What the made music was last made from: the sketch, the tempo, and the tick it starts at
     let mut made_for = (0, 0.0, 0);
+    let mut made_over: Vec<[i32; 4]> = vec![];
     let mut made: Option<Arc<Made>> = None;
     let mut made_off: Vec<u8> = vec![];
     let mut seen = (0, Instant::now());
@@ -354,10 +351,21 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         }
 
         let used: Vec<u8> = song.lock().unwrap().parts.iter().map(|p| p.channel).collect();
-        if let Ok(Job::Vocal(from)) = &job {
-            vocal(&engine, from.as_ref(), &song, &sketch, &shared);
+        match &job {
+            Ok(Job::Vocal(strip)) => vocal(&engine, strip, &song, &shared),
+            Ok(Job::Suit(chords, picked, take)) => {
+                let tune = song.lock().unwrap().tune().map(|v| v.notes.clone()).unwrap_or_default();
+                let done = engine.suit(chords, &tune, picked, *take);
+                let mut v = shared.view.lock().unwrap();
+                match done {
+                    Ok(s) => v.suited = Some(s),
+                    Err(e) => v.band_says = format!("That didn’t work: {e}"),
+                }
+            }
+            _ => {}
         }
-        create_job(&engine, &job, &sketch, &shared, &used);
+        let voice = song.lock().unwrap().vocal.clone().filter(|v| v.on);
+        create_job(&engine, &job, &sketch, voice.as_ref(), &shared, &used);
         let mut fresh = false;
 
         let amount = shared.amount.load(Ordering::Relaxed);
@@ -399,7 +407,10 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
         let key = (now.rev, now.hand, amount, as_fixed, show);
         if key != followed && latest.len() == now.parts.len() {
             followed = key;
-            accompany::follow(&engine, &song, &now, &latest, as_fixed, show, &mut read, &shared);
+            // A tune that changed is gone by next time round
+            if !accompany::retune(&engine, &song, &now, &latest, as_fixed) {
+                accompany::follow(&engine, &song, &now, &latest, as_fixed, show, &mut read, &shared);
+            }
         }
 
         let s = sketch.lock().unwrap().clone();
@@ -409,11 +420,11 @@ pub fn run(jobs: Receiver<Job>, song: Arc<Mutex<Song>>, sketch: Arc<Mutex<Sketch
             // Starting elsewhere needs nothing new, unless the sketch changed too
             let from = if s.rev != made_for.0 { (s.bar - 1).max(0) * shared.bar() } else { from };
             // A vocal stays where it is in the song, so starting elsewhere puts other words over the chords
-            let moved = s.vocal.is_some() && from != made_for.2;
-            if (s.rev, bpm) != (made_for.0, made_for.1) || made_off != used || moved {
+            let over = now.vocal.as_ref().filter(|v| v.on).map_or(vec![], |v| v.from(from));
+            if (s.rev, bpm) != (made_for.0, made_for.1) || made_off != used || made_over != over {
                 fresh = true;
-                made_off = used;
-                match engine.make(tune, bpm, s.repeat.clamp(1, 64), &made_off, &s.sung(from)) {
+                (made_off, made_over) = (used, over);
+                match engine.make(tune, bpm, s.repeat.clamp(1, 64), &made_off, &made_over) {
                     Ok(m) => made = Some(Arc::new(m)),
                     Err(e) => shared.view.lock().unwrap().create_says = format!("That couldn’t be made: {e}"),
                 }
@@ -474,38 +485,28 @@ fn fit(engine: &Engine, song: &Song, parts: &[Repaired], sketch: &Mutex<Sketch>,
     shared.view.lock().unwrap().create_says = says.unwrap_or_else(|e| format!("That didn’t work: {e}"));
 }
 
-/// Hears a vocal, for the Create page to go with
-fn vocal(engine: &Engine, from: Option<&Voice>, song: &Mutex<Song>, sketch: &Mutex<Sketch>, shared: &Shared) {
+/// Hears a vocal, for new parts and chords to go with
+fn vocal(engine: &Engine, strip: &Strip, song: &Mutex<Song>, shared: &Shared) {
     // Copied out first, so nothing waits for the engine
-    let heard = from.map(|v| match v {
-        Voice::Sound(strip) => {
-            let sung = strip.sung.lock().unwrap().clone();
-            (strip.name(), engine.hear_voice(&sung))
-        }
-        Voice::Midi(channel) => {
-            let part = song.lock().unwrap().parts.iter().find(|p| p.channel == *channel).cloned().unwrap_or(Part::new(*channel));
-            let notes = part.edit.as_ref().filter(|e| e.on).map_or_else(|| part.notes.clone(), |e| e.tidy());
-            (part.name, engine.hear_line(&notes))
-        }
-    });
-    let mut s = sketch.lock().unwrap();
-    let room = s.vocal.as_ref().is_none_or(|v| v.room);
-    let mut says = String::new();
-    s.vocal = match heard {
-        None => None,
-        Some((name, Ok(m))) => Some(Vocal { name, notes: m.notes, says: m.says, room }),
-        Some((name, Err(e))) => {
-            says = format!("{name} couldn’t be heard: {e}");
-            s.vocal.take()
-        }
+    let sung = strip.sung.lock().unwrap().clone();
+    let (notes, says) = match engine.hear_voice(&sung) {
+        Ok(m) => (m.notes, m.says),
+        Err(e) => (vec![], format!("That couldn’t be heard: {e}")),
     };
-    s.touch();
-    drop(s);
-    shared.view.lock().unwrap().create_says = says;
+    let mut s = song.lock().unwrap();
+    // No MIDI has said how the song goes, so the host does
+    if s.heard.is_empty() && s.parts.iter().all(|p| p.recipe.is_some()) {
+        s.meter = shared.meter();
+        if let Some(bpm) = shared.bpm() {
+            s.tempos = vec![Tempo::new(0, bpm)];
+        }
+    }
+    s.vocal = Some(Vocal { name: strip.name(), channel: 0, notes, says, on: s.vocal.as_ref().is_none_or(|v| v.on) });
+    s.hand = crate::song::fresh();
 }
 
 /// Does what the Create page asked for
-fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, shared: &Shared, used: &[u8]) {
+fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mutex<Sketch>, voice: Option<&Vocal>, shared: &Shared, used: &[u8]) {
     let now = sketch.lock().unwrap().clone();
     let bpm = |s: &Sketch| shared.bpm().unwrap_or(s.tune.as_ref().map_or(120.0, |t| t.bpm));
     // Only what was asked for is changed, in case the user has moved on
@@ -517,7 +518,8 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
         }
     };
     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let over = now.sung((now.bar - 1).max(0) * shared.bar());
+    let from = (now.bar - 1).max(0) * shared.bar();
+    let over = voice.map_or(vec![], |v| v.from(from));
     let write = |only, path: &PathBuf| {
         let tune = now.tune.as_ref().ok_or("There’s nothing to save yet")?;
         engine.save_made(tune, bpm(&now), now.repeat.clamp(1, 64), only, used, &over).and_then(|b| std::fs::write(path, b).map_err(|e| e.to_string()))
@@ -546,7 +548,7 @@ fn create_job(engine: &Engine, job: &Result<Job, RecvTimeoutError>, sketch: &Mut
         }
         (Ok(Job::FitVocal(picked, take)), _) => {
             let mut s = sketch.lock().unwrap();
-            let (over, repeat) = (s.sung((s.bar - 1).max(0) * shared.bar()), s.repeat.clamp(1, 64));
+            let repeat = s.repeat.clamp(1, 64);
             let Some(t) = &mut s.tune else { return };
             match engine.fit_vocal(t, repeat, &over, picked, *take) {
                 Ok(r) => {

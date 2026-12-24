@@ -427,7 +427,7 @@ fn plays_a_sketch_from_the_create_page() {
     let e = Engine::new().unwrap();
     let mut tune = e.start("lateNight").unwrap();
     tune.chords.truncate(4);
-    let made = e.make(&tune, BPM, 1, &[], &Default::default()).unwrap();
+    let made = e.make(&tune, BPM, 1, &[], &[]).unwrap();
     let mut state: serde_json::Value = serde_json::from_slice(&h.state()).unwrap();
     let fields = state.as_object_mut().unwrap().values_mut().find(|v| v.get("sketch").is_some()).expect("the sketch is saved");
     fields["sketch"] = serde_json::to_string(&Sketch { tune: Some(tune), bar: 2, ..Default::default() }).unwrap().into();
@@ -936,7 +936,7 @@ fn vocal_window() {
     vocal.sound(18.0, sing);
     h.play(&vec![], 0.0, 0.1, false);
     // Where to click, as "x,y" and "x,y>x,y" for a drag
-    for (i, at) in std::env::var("CLICKS").unwrap_or("280,170".into()).split_whitespace().enumerate() {
+    for (i, at) in std::env::var("CLICKS").unwrap_or("500,170 180,72 180,140".into()).split_whitespace().enumerate() {
         let point = |p: &str| p.split_once(',').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap())).unwrap();
         let (a, b) = at.split_once('>').map_or_else(|| (point(at), None), |(a, b)| (point(a), Some(point(b))));
         let mut args = vec!["mousemove".to_string(), a.0.to_string(), a.1.to_string(), "sleep".into(), "0.2".into(), "mousedown".into(), "1".into(), "sleep".into(), "0.15".into()];

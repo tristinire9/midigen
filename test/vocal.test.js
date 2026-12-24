@@ -78,7 +78,7 @@ test('chords that rub against the vocal are changed, and the rest are left alone
     assert.ok(rough(r.chords[i].n, vocal[i][2]) <= ROUGH, r.chords[i].n);
   }
   assert.deepEqual(r.chords.map(({ n, ...rest }) => rest), s.chords.map(({ n, ...rest }) => rest), 'lengths, timing and styles stay');
-  assert.match(r.says, /Changed 2 chords/);
+  assert.equal(r.says, '');
   assert.match(fit(r, vocal).says ?? '', /./);
   assert.match(fit({ ...s, chords: r.chords }, vocal).says, /already go/);
 });
@@ -156,15 +156,13 @@ test('a tune waits for the gaps', () => {
   assert.equal(count(is, 480 * 16, is.length), count(was, 480 * 16, was.length));
 });
 
-test('room is only left when asked for, in what plays and what’s saved', () => {
+test('room is left for a vocal, in what plays and what’s saved', () => {
   const s = start(['C', 'Am', 'F', 'G']);
   const ask = (more) => JSON.stringify({ sketch: s, bpm: 90, repeat: 1, ...more });
   const vocal = bars([64, 60, 65, 62]);
   const notes = (more) => JSON.stringify(JSON.parse(createPlay(ask(more))).parts);
-  assert.equal(notes({ vocal, room: false }), notes({}));
-  assert.notEqual(notes({ vocal, room: true }), notes({}));
-  assert.equal(createSave(ask({ vocal, room: false })), createSave(ask({})));
-  assert.notEqual(createSave(ask({ vocal, room: true })), createSave(ask({})));
+  assert.notEqual(notes({ vocal }), notes({}));
+  assert.notEqual(createSave(ask({ vocal })), createSave(ask({})));
 });
 
 test('quick passing notes hardly count', () => {

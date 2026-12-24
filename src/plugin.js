@@ -7,7 +7,9 @@ import { describe } from './report.js';
 import { hearTempo, tellTempo } from './tempo.js';
 import { songFile } from './midi.js';
 import { readMidi, guessInstrument } from './read.js';
-import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave, createHear, createFitVocal } from './create.js';
+import { createAbout, createStart, createSuggest, createRead, createRebar, createPlay, createSave, createHear, createFitVocal, createSuitTune, inSketch } from './create.js';
+import { chordsFor } from './suggest.js';
+import { sungIn, roughness, ROUGH } from './vocal.js';
 import { fitSketch } from './fit.js';
 import { diatonic, bassNames, keyName, overBass, parseChord } from './theory.js';
 import { listen, chordText, useChords, placeChords, describeListening } from './listen.js';
@@ -104,10 +106,24 @@ export const accompanists = () => JSON.stringify({
 
 // Listening is most of the work, and every change of a chord or a part asks about the same track again
 let last = { to: '', heard: null };
+// A tune on its own, such as a vocal. It has no chords to hear, so it's given some that suit it.
+function hearTune(tune, opts) {
+  const { bar, length } = opts;
+  // Singers are never quite on the beat, and new parts shouldn't copy that
+  const step = PPQ / 4;
+  const heard = listen([{ inst: 'lead', notes: tune.map((n) => ({ ...n, t: Math.round(n.t / step) * step })), cc: [] }], opts);
+  const from = heard.first * bar;
+  const names = chordsFor(inSketch(tune.map((n) => [n.t, n.d, n.p]), from), heard.key, Math.max(1, Math.ceil((length - from) / bar)), bar / PPQ);
+  const list = names.map((n, i) => ({ n, from: from + i * bar, to: from + (i + 1) * bar }));
+  // The same chord again is one long one
+  const chords = list.reduce((out, c) => { if (out.at(-1)?.n === c.n) out.at(-1).to = c.to; else out.push(c); return out; }, from ? [{ n: 'NC', from: 0, to: from }] : []);
+  return { ...placeChords(heard, chords), sung: tune };
+}
+
 // Chords the user laid out or typed stand in for the ones it heard. If typed ones can't be read, says so and keeps to its own.
-function hear({ parts, bar, meter, length, pedalIn, chords, own }) {
-  const to = JSON.stringify([parts, bar, meter, length, pedalIn]);
-  if (last.to !== to) last = { to, heard: listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn }) };
+function hear({ parts, bar, meter, length, pedalIn, chords, own, tune }) {
+  const to = JSON.stringify([parts, bar, meter, length, pedalIn, tune]);
+  if (last.to !== to) last = { to, heard: tune ? hearTune(notes(tune), { ppq: PPQ, bar, meter, length }) : listen(parts.map((p) => ({ inst: p.inst, notes: notes(p.notes), cc: cc(p.cc) })), { ppq: PPQ, bar, meter, length, pedalIn }) };
   const { heard } = last;
   if (own?.length) return { heard: placeChords(heard, own), wrong: '' };
   if (!chords?.trim()) return { heard, wrong: '' };
@@ -125,11 +141,13 @@ function paletteFor({ key, chords }) {
 export function listenTo(json) {
   const { heard, wrong } = hear(JSON.parse(json));
   return JSON.stringify({
-    text: chordText(heard), says: describeListening(heard), wrong, first: heard.first + 1, key: keyName(heard.key), length: heard.length,
-    chords: heard.chords.map((c) => ({ n: c.n, from: Math.round(c.t), to: Math.round(c.end), style: c.style ?? '', ok: !!parseChord(c.n) })),
+    text: chordText(heard), says: heard.sung ? [`In ${keyName(heard.key)}, with chords to suit what’s sung.`] : describeListening(heard), wrong, first: heard.first + 1, key: keyName(heard.key), length: heard.length,
+    chords: heard.chords.map((c) => ({ n: c.n, from: Math.round(c.t), to: Math.round(c.end), style: c.style ?? '', ok: !!parseChord(c.n), ...(heard.sung ? { rubs: !c.rest && roughness(c, sungIn(heard.sung, c.t, c.end, PPQ)) > ROUGH } : {}) })),
     palette: paletteFor(heard), basses: bassNames(heard.key), strikes: heard.free ? heard.groups.map((g) => g.on) : [],
   });
 }
+
+export const suitTune = (json) => createSuitTune(json);
 
 /** want: the part, as accompany() has it. others: notes of the other new parts, and whether one is a bass. */
 export function addPart(json) {

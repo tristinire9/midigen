@@ -1,12 +1,11 @@
 //! The Create page: chords into parts, played in time with the song.
 use crate::Settings;
 use crate::advice::Named;
-use crate::brain::{Job, Shared, Voice};
-use crate::create::{Chord, Choices, Made, Player, Sketch, Tune, Vocal};
-use crate::desk;
+use crate::brain::{Job, Shared};
+use crate::create::{Chord, Choices, Made, Player, Sketch, Tune};
 use crate::mixpage::{BAR, choose, soft};
 use crate::edit::Edit;
-use crate::song::Part;
+use crate::song::{Part, Vocal};
 use crate::window::{FIELD, GREEN, Page, INK, LINE, PINK, RED, SOFT, bold, menu_button, pick};
 use crossbeam::channel::Sender;
 use egui::scroll_area::{DragScroll, ScrollSource};
@@ -42,12 +41,11 @@ const ROW: f32 = 30.0;
 enum Tab {
     Chords,
     Parts,
-    Vocal,
     Feel,
     Pedal,
     Song,
 }
-const TABS: [(Tab, &str); 6] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Vocal, "Vocal"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
+const TABS: [(Tab, &str); 5] = [(Tab::Chords, "Chords"), (Tab::Parts, "Parts"), (Tab::Feel, "Feel"), (Tab::Pedal, "Pedal and fades"), (Tab::Song, "In your song")];
 
 /// The selected chords. There's always at least one.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +186,24 @@ pub struct CreatePage {
 
 fn names<T>(list: &[T], of: impl Fn(&T) -> (&String, &String)) -> Vec<Named> {
     list.iter().map(|x| { let (id, name) = of(x); Named { id: id.clone(), name: name.clone() } }).collect()
+}
+
+/// How many chords clash with the vocal, and buttons to do something about it. Returns the take asked for, if any.
+pub fn suit_buttons(ui: &mut egui::Ui, rubs: usize, takes: &mut u32) -> Option<u32> {
+    let mut take = None;
+    if ui.add_enabled(rubs > 0, egui::Button::new("Fix clashes")).on_hover_text("Changes only the chords that clash with it, marked in pink").clicked() {
+        take = Some(0);
+    }
+    if ui.button("Shuffle chords").on_hover_text("New chords that go with it. Click again for another idea. With several selected, only they change.").clicked() {
+        *takes = *takes % 9999 + 1;
+        take = Some(*takes);
+    }
+    ui.label(match rubs {
+        0 => RichText::new("No clashes").color(GREEN),
+        1 => RichText::new("1 chord clashes").color(PINK),
+        n => RichText::new(format!("{n} chords clash")).color(PINK),
+    });
+    take
 }
 
 /// A row of tabs
@@ -339,6 +355,7 @@ impl CreatePage {
         let mut s = self.settings.sketch.lock().unwrap().clone();
         self.remember(&s);
         let was = s.clone();
+        let vocal = self.settings.song.lock().unwrap().vocal.clone().filter(|v| !v.notes.is_empty());
         let (choices, made, says, added) = {
             let mut v = self.shared.view.lock().unwrap();
             // Only once the sketch read above has them
@@ -407,7 +424,7 @@ impl CreatePage {
             let start = (s.bar - 1).max(0) * self.shared.bar();
             let now = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) * 960.0 - start as f64;
             let head = (s.plays && now >= 0.0 && now < m.whole as f64).then(|| now % m.length.max(1) as f64);
-            let over = s.vocal.as_ref().map(|v| (v, start));
+            let over = vocal.as_ref().filter(|v| v.on).map(|v| (v, start));
             match self.view.stage(ui, tune, m, &c, &self.picked, head, over) {
                 Some(Touch::Click(i)) => {
                     let keys = ui.input(|i| i.modifiers);
@@ -441,22 +458,17 @@ impl CreatePage {
         });
         ScrollArea::vertical().id_salt("create").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - BAR);
-            let told = |ui: &mut egui::Ui| if !says.is_empty() {
-                ui.add(Label::new(RichText::new(&says).color(if ["Saved", "Read", "Changed", "The chords already"].iter().any(|x| says.starts_with(x)) { SOFT } else { PINK })).wrap());
-            };
-            // Under the buttons on the Vocal tab, so they stay put to be clicked again
-            if self.tab != Tab::Vocal {
-                told(ui);
+            if !says.is_empty() {
+                ui.add(Label::new(RichText::new(&says).color(if ["Saved", "Read", "The chords already"].iter().any(|x| says.starts_with(x)) { SOFT } else { PINK })).wrap());
             }
             match self.tab {
-                Tab::Chords => self.chords(ui, tune, &c, made.as_deref()),
+                Tab::Chords => self.chords(ui, tune, &c, made.as_deref(), vocal.as_ref()),
                 Tab::Parts => {
                     let start = (s.bar - 1).max(0) * self.shared.bar();
                     if self.parts(ui, tune, &c, made.as_deref(), start) {
                         back = Some(Page::Edit);
                     }
                 }
-                Tab::Vocal => self.vocal(ui, tune.chords.len(), &mut s.vocal, made.as_deref(), told),
                 Tab::Feel => feel(ui, tune, &c),
                 Tab::Pedal => pedal(ui, tune, &c, made.as_deref()),
                 Tab::Song => song(ui, tune, &mut s.bar, &mut s.repeat, &self.shared, made.as_deref()),
@@ -477,7 +489,7 @@ impl CreatePage {
         back
     }
 
-    fn chords(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>) {
+    fn chords(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, vocal: Option<&Vocal>) {
         let beat = c.beats.iter().find(|b| b.id == tune.beat);
         let (bar, unit) = beat.map_or((4.0, 1.0), |b| (b.bar, b.unit));
         let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
@@ -523,6 +535,9 @@ impl CreatePage {
             let many = self.picked.all.len();
             soft(ui, if many > 1 { format!("{many} selected") } else if tune.chords.len() > 1 { "Shift-click for more".into() } else { String::new() });
         });
+        if let Some(v) = vocal {
+            self.vocal(ui, v, made);
+        }
         let Some(m) = made else { return };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -619,64 +634,27 @@ impl CreatePage {
         });
     }
 
-    /// The Vocal tab: what's sung, and making the song go with it
-    fn vocal(&mut self, ui: &mut egui::Ui, chords: usize, now: &mut Option<Vocal>, made: Option<&Made>, told: impl Fn(&mut egui::Ui)) {
-        // Whatever could be a voice: sound from tracks with Midigen Mix, and parts that came as MIDI
-        let mut from: Vec<(String, Voice)> = desk::strips().into_iter().filter(|s| !s.is_main()).map(|s| (s.name(), Voice::Sound(s))).collect();
-        from.extend(self.settings.song.lock().unwrap().parts.iter().filter(|p| p.inst != "drums").map(|p| (p.name.clone(), Voice::Midi(p.channel))));
-        let name = now.as_ref().map(|v| v.name.clone());
-        let ask = |v: Option<Voice>| _ = self.jobs.send(Job::Vocal(v));
+    /// While there's a vocal: whether to go with it, and making the chords do so
+    fn vocal(&mut self, ui: &mut egui::Ui, now: &Vocal, made: Option<&Made>) {
         ui.horizontal(|ui| {
-            ui.label("Go with");
-            ComboBox::from_id_salt("vocal").width(210.0).height(260.0).truncate().selected_text(name.as_deref().unwrap_or("No vocal")).show_ui(ui, |ui| {
-                if ui.selectable_label(name.is_none(), "No vocal").clicked() && name.is_some() {
-                    ask(None);
+            let mut on = now.on;
+            // Only as wide as leaves room for the rest
+            let name: String = if now.name.chars().count() > 22 { now.name.chars().take(21).chain(['…']).collect() } else { now.name.clone() };
+            if ui.checkbox(&mut on, format!("Go with {name}")).on_hover_text("Keeps the parts out of the way of what’s sung. Pick another vocal on the Accompany page.").changed() {
+                let mut s = self.settings.song.lock().unwrap();
+                if let Some(v) = &mut s.vocal {
+                    v.on = on;
+                    s.hand = crate::song::fresh();
                 }
-                for (n, v) in &from {
-                    if ui.selectable_label(name.as_ref() == Some(n), n).clicked() {
-                        ask(Some(v.clone()));
-                    }
-                }
-            });
-            if let Some(v) = name.as_ref().and_then(|n| from.iter().find(|f| f.0 == *n)) && ui.button("Read it again").on_hover_text("After you’ve played it through again").clicked() {
-                ask(Some(v.1.clone()));
+            }
+            if !on {
+                return;
+            }
+            let picked: Vec<usize> = if self.picked.all.len() > 1 { self.picked.all.iter().copied().collect() } else { vec![] };
+            if let Some(take) = suit_buttons(ui, made.map_or(0, |m| m.chords.iter().filter(|c| c.rubs).count()), &mut self.shuffles) {
+                let _ = self.jobs.send(Job::FitVocal(picked, take));
             }
         });
-        let Some(v) = now else {
-            soft(ui, if from.is_empty() {
-                "Put the Midigen Mix effect on your vocal track, play the song through once, then pick the track here. A melody works as MIDI too: set its track’s output to Midigen and play it."
-            } else {
-                "Pick the vocal once you’ve played the song through. The chords and parts can then be fitted around what’s sung."
-            });
-            told(ui);
-            return;
-        };
-        soft(ui, &v.says);
-        if v.notes.is_empty() {
-            told(ui);
-            return;
-        }
-        let rubs = made.map_or(0, |m| m.chords.iter().filter(|c| c.rubs).count());
-        ui.label(match rubs {
-            0 => RichText::new("None of the chords clash with it.").color(GREEN),
-            1 => RichText::new("1 chord clashes with it, marked in the picture.").color(PINK),
-            n => RichText::new(format!("{n} chords clash with it, marked in the picture.")).color(PINK),
-        });
-        let several = self.picked.all.len() > 1;
-        let picked: Vec<usize> = if several { self.picked.all.iter().copied().collect() } else { vec![] };
-        ui.horizontal(|ui| {
-            if ui.add_enabled(rubs > 0, egui::Button::new("Fix clashes")).on_hover_text("Changes only the chords that clash").clicked() {
-                let _ = self.jobs.send(Job::FitVocal(picked.clone(), 0));
-            }
-            if ui.button("Shuffle chords").on_hover_text("New chords that go with the vocal. Click again for another idea.").clicked() {
-                self.shuffles = self.shuffles % 9999 + 1;
-                let _ = self.jobs.send(Job::FitVocal(picked, self.shuffles));
-            }
-            soft(ui, if several && self.picked.all.len() < chords { "Only the selected chords change." } else { "Undo brings the old ones back." });
-        });
-        told(ui);
-        ui.checkbox(&mut v.room, "Leave room for the vocal").on_hover_text("The bass and drums stay as they are.");
-        soft(ui, "Parts move off notes that clash with it, play softer under it, and save their busy bits for the gaps.");
     }
 
     fn parts(&mut self, ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, start: i32) -> bool {
@@ -1127,6 +1105,7 @@ impl View {
 mod tests {
     use super::*;
     use crate::brain::Engine;
+    use crate::song::Song;
 
     /// A page with a sketch, drawn at the size the window opens at
     struct Desk {
@@ -1274,11 +1253,13 @@ mod tests {
     #[test]
     fn a_melody_can_be_gone_with() {
         let mut d = Desk::new(|s| s.bar = 2);
+        let was = d.plugin.shared.view.lock().unwrap().made.clone().unwrap();
         let line = |p: i32, i: i32| [3840 + i * 3840, 3600, p, 90];
         {
             // F over Dm9, C over G13 and F over Cmaj9: the last clashes
             let mut song = d.plugin.settings.song.lock().unwrap();
             song.put(Part { name: "Tune".into(), inst: "lead".into(), notes: vec![line(65, 0), line(62, 1), line(65, 2)], ..Part::new(4) }, 100.0);
+            song.vocal = Some(Vocal { name: "Tune".into(), channel: 4, notes: vec![], says: String::new(), on: true });
         }
         let until = |d: &mut Desk, what: &str, ok: &dyn Fn(&Sketch, &Made) -> bool| {
             let end = Instant::now() + Duration::from_secs(15);
@@ -1292,25 +1273,25 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        let was = d.plugin.shared.view.lock().unwrap().made.clone().unwrap();
-        d.page.tab = Tab::Vocal;
-        d.page.jobs.send(Job::Vocal(Some(Voice::Midi(4)))).unwrap();
-        let (s, m) = until(&mut d, "it's heard, and the clash is found", &|s, m| s.vocal.is_some() && m.chords.iter().any(|c| c.rubs));
-        assert_eq!(s.vocal.as_ref().unwrap().says, "Heard 3 notes, from D4 to F4.");
-        assert!(s.vocal.unwrap().room);
+        let (_, m) = until(&mut d, "it's heard, and the clash is found", &|_, m| m.chords.iter().any(|c| c.rubs));
+        assert_eq!(d.plugin.settings.song.lock().unwrap().vocal.as_ref().unwrap().says, "Heard 3 notes, from D4 to F4.");
         assert_eq!(m.chords.iter().map(|c| c.rubs).collect::<Vec<_>>()[..4], [false, false, true, false]);
         assert_ne!(m.parts[0].notes, was.parts[0].notes, "room is left for it");
         assert_eq!(m.parts[1].notes, was.parts[1].notes, "the bass stays");
-        d.page.jobs.send(Job::FitVocal(vec![], 0)).unwrap();
         let before = d.tune();
+        d.page.jobs.send(Job::FitVocal(vec![], 0)).unwrap();
         let (s, _) = until(&mut d, "the clash is fixed", &|_, m| m.chords.iter().all(|c| !c.rubs));
         let now = s.tune.unwrap();
         assert_eq!(now.chords.iter().zip(&before.chords).filter(|(a, b)| a != b).count(), 1);
-        // It's saved with the song, and can be let go of
-        let s = d.plugin.settings.sketch.lock().unwrap().clone();
-        assert!(serde_json::from_str::<Sketch>(&serde_json::to_string(&s).unwrap()).unwrap().same(&s));
-        d.page.jobs.send(Job::Vocal(None)).unwrap();
-        until(&mut d, "it's let go", &|s, _| s.vocal.is_none());
+        // It can be left out, and it's saved with the song
+        {
+            let mut song = d.plugin.settings.song.lock().unwrap();
+            assert_eq!(serde_json::from_str::<Song>(&serde_json::to_string(&*song).unwrap()).unwrap().vocal, song.vocal);
+            song.vocal.as_mut().unwrap().on = false;
+            song.hand = crate::song::fresh();
+        }
+        let same = was.parts[1].notes.clone();
+        until(&mut d, "it's left out", &|_, m| m.parts[0].notes.iter().any(|n| n[2] >= 65) && m.parts[1].notes.len() == same.len());
     }
 
     #[test]

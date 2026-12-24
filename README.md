@@ -88,15 +88,6 @@ To keep the result, record onto those tracks and untick **Play in the song**. Or
 
 Parts keep off channels your other parts are using. If you put one there yourself, it plays instead of what's there.
 
-### Fit the chords and parts around a vocal
-
-1. Drag **Midigen Mix** from Effects onto your vocal track (Studio One only), and play the song through once. A melody works as MIDI too: set its track's output to **Midigen** and play it.
-2. In **Create**, open **Vocal** and pick the track. What was sung shows in white in the picture, and chords that clash with it are marked in pink.
-3. **Fix clashes** changes only those chords. **Shuffle chords** gives new ones that go with the vocal, and another idea each click. With several chords selected, only they change.
-4. **Leave room for the vocal** keeps the parts out of its way: they move off notes that clash with it, play softer under it, and save their runs and tunes for the gaps. Bass and drums stay as they are.
-
-It hears one voice at a time, so use a dry lead vocal, not stacked harmonies or a track with lots of reverb. If you change the vocal, play it through and choose **Read it again**. If the song's tempo changes, do the same.
-
 ### Add parts to go with a track
 
 1. Set the track's output to **Midigen**, on a channel of its own, and play it through once. Or open a MIDI file of it.
@@ -122,6 +113,19 @@ Midigen remembers the track once it has heard it, so you can set its output back
 To keep the result, record onto the new tracks, or use **Save MIDI** and drag the file in at the start of your song.
 
 Drag the window's bottom-right corner to resize it. The size is kept with your song.
+
+### Add parts to go with a vocal
+
+1. Drag **Midigen Mix** from Effects onto your vocal track (Studio One only), and play the song through once.
+2. In **Accompany**, pick the vocal under **Go with**. It's given chords that suit it, and what was sung shows in white.
+3. Add parts as above. They follow those chords and keep off notes that clash with the vocal.
+4. Under **Chords**, **Shuffle chords** gives another set that suits the vocal each click. If you change a chord yourself and it clashes, it's marked in pink, and **Fix clashes** changes only those. With several chords selected, only they change.
+
+For a melody that comes as MIDI, pick its track and tick **Just a melody**. If you have other tracks too, **Everything** goes by their chords and keeps new parts out of the vocal's way.
+
+**Create** goes with the same vocal: a row under **Chords** has the same two buttons for the chords you've made there. Its parts play softer under the voice and save their runs for the gaps. Untick **Go with** there to leave the vocal out.
+
+It hears one voice at a time, so use a dry lead vocal, not stacked harmonies or a track with lots of reverb. If you change the vocal or the song's tempo, play it through and choose **Read it again**.
 
 ### Edit notes and how they sound
 

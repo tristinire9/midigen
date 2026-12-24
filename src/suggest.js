@@ -150,6 +150,19 @@ function keyWith(song, vocal) {
 }
 
 /**
+ * Chords for a tune that has none, one to a bar: a plain progression in its key, changed wherever
+ * that would rub. vocal: [{ t, d, p }] in ticks from the first bar; beats: quarter notes in a bar.
+ * Returns their names.
+ */
+export function chordsFor(vocal, key, bars, beats) {
+  const own = diatonic(key);
+  const on = (step) => own.find((n) => parseChord(n).root === mod12(key.tonic + step)) ?? own[0];
+  const round = key.mode === 'minor' ? [0, 8, 3, 10] : [0, 9, 5, 7];
+  const chords = Array.from({ length: bars }, (_, i) => ({ n: on(bars > 1 && i === bars - 1 ? 0 : round[i % 4]), len: beats }));
+  return fitVocal({ chords }, vocal).chords.map((c) => c.n);
+}
+
+/**
  * Changes chords so they go with a vocal, [{ t, d, p }] in ticks from the first chord. Lengths,
  * timing and styles stay. Take 0 changes only the ones that rub. Any other take is an idea of its
  * own for all of them, and still goes with the vocal. If several are picked, only those change.

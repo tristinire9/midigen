@@ -73,6 +73,31 @@ pub fn fresh() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// As `Song::template`, new parts go with the vocal that was sung, which is on no channel
+pub const SUNG: u8 = 255;
+
+/// A melody, one note at a time. It stays where it is in the song.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Vocal {
+    /// The track it was heard on
+    pub name: String,
+    /// The channel it came in on as MIDI, or 0 if it was sung, through Midigen Mix
+    pub channel: u8,
+    /// [start, length, pitch, velocity], from the start of the song
+    pub notes: Vec<[i32; 4]>,
+    /// What was heard, in words
+    pub says: String,
+    /// Whether the Create page goes with it too
+    pub on: bool,
+}
+
+impl Vocal {
+    /// Its notes from a tick of the song on, counted from there. One already sounding is cut to what's left.
+    pub fn from(&self, from: i32) -> Vec<[i32; 4]> {
+        self.notes.iter().filter(|n| n[0] + n[1] > from).map(|n| { let t = (n[0] - from).max(0); [t, n[0] + n[1] - from - t, n[2], n[3]] }).collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Song {
     pub parts: Vec<Part>,
@@ -87,6 +112,9 @@ pub struct Song {
     /// The channel new parts are written to go with, or 0 for everything
     #[serde(default)]
     pub template: u8,
+    /// What's sung, for new parts and the Create page to go with
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocal: Option<Vocal>,
     /// Its chords, where the user has typed them all
     #[serde(default)]
     pub chords: String,
@@ -106,13 +134,18 @@ pub struct Song {
 
 impl Default for Song {
     fn default() -> Self {
-        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, template: 0, chords: String::new(), own: vec![], rev: fresh(), hand: fresh(), born: fresh() }
+        Self { parts: vec![], tempos: vec![], meter: (4, 4), heard: vec![], grid: "auto".into(), pedal_in: 64, pedal_out: 64, fade_cc: 11, template: 0, vocal: None, chords: String::new(), own: vec![], rev: fresh(), hand: fresh(), born: fresh() }
     }
 }
 
 impl Song {
     pub fn touch(&mut self) {
         self.rev = fresh();
+    }
+
+    /// The tune new parts go with, if they go with one and not with chords that were played
+    pub fn tune(&self) -> Option<&Vocal> {
+        self.vocal.as_ref().filter(|v| self.template == if v.channel == 0 { SUNG } else { v.channel })
     }
 
     /// The lowest channel no part is on, leaving 10 for drums. `also` are others to keep off.
@@ -137,6 +170,7 @@ impl Song {
         self.tempos.clear();
         self.heard.clear();
         self.template = 0;
+        self.vocal = None;
         self.chords.clear();
         self.own.clear();
         self.born = fresh();

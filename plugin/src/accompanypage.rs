@@ -3,12 +3,13 @@ use crate::Settings;
 use crate::accompany::{Accompanist, Band, Reading, Recipe, by_hand};
 use crate::advice::Named;
 use crate::brain::{Job, Repaired, Shared};
-use crate::createpage::{COLOURS, Picked, split_bass, tabs};
+use crate::createpage::{COLOURS, Picked, split_bass, suit_buttons, tabs};
 use crate::edit::Edit;
 use crate::fixpage::fixed_or_original;
 use crate::laid::{self, Laid};
 use crate::mixpage::{BAR, choose, soft};
-use crate::song::{Part, Song, fresh};
+use crate::desk;
+use crate::song::{Part, SUNG, Song, Vocal, fresh};
 use crate::window::{FIELD, INK, LINE, PINK, Page, RED, SOFT, bold, menu_button, pick, spare};
 use crossbeam::channel::Sender;
 use egui::scroll_area::ScrollSource;
@@ -35,6 +36,7 @@ const TABS: [(Tab, &str); 2] = [(Tab::Parts, "Parts and styles"), (Tab::Chords, 
 /// How things were, for Undo
 struct Was {
     template: u8,
+    vocal: Option<Vocal>,
     chords: String,
     own: Vec<Laid>,
     /// The parts that were written
@@ -48,6 +50,8 @@ struct Picture {
     fixed: Arc<Vec<(u8, Repaired)>>,
     /// Notes in order, with the colour of a new part, or none for the track
     lanes: Vec<(Option<usize>, Vec<[i32; 4]>)>,
+    /// What's sung, if they go with that
+    sung: Vec<[i32; 4]>,
     /// The longest note, so the ones in view are quick to find
     longest: i32,
     lo: i32,
@@ -75,10 +79,11 @@ impl Picture {
             }
         }
         lanes.sort_by_key(|l| l.0.is_some()); // new parts on top
-        let all = || lanes.iter().flat_map(|l| &l.1);
+        let sung = song.vocal.as_ref().filter(|v| song.tune().is_some() || song.template == 0 && v.channel == 0).map_or(vec![], |v| v.notes.clone());
+        let all = || lanes.iter().flat_map(|l| &l.1).chain(&sung);
         let (longest, end) = (all().map(|n| n[1]).max().unwrap_or(0), all().map(|n| n[0] + n[1]).max().unwrap_or(0));
         let (lo, hi) = (all().map(|n| n[2]).min().unwrap_or(48) - 1, all().map(|n| n[2]).max().unwrap_or(72) + 1);
-        Self { key: Self::key(song, original), fixed, longest, lo, hi, end, lanes }
+        Self { key: Self::key(song, original), fixed, longest, lo, hi, end, lanes, sung }
     }
     fn key(song: &Song, original: bool) -> (u64, u64, bool, u8) {
         (song.rev, song.hand, original, song.template)
@@ -101,6 +106,8 @@ pub struct AccompanyPage {
     name: Option<(usize, String)>,
     /// The edge being dragged, and where to
     edge: Option<(usize, i32)>,
+    /// Ideas for chords to go with the vocal so far
+    shuffles: u32,
     past: Vec<Was>,
     future: Vec<Was>,
     /// When a number was last changed by dragging it
@@ -137,7 +144,7 @@ fn unit(meter: (i32, i32)) -> i32 {
 impl AccompanyPage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
         Self {
-            settings, shared, jobs, host: None, tab: Tab::Parts, open: None, picked: Picked::default(), typed: None, typing: false, name: None, edge: None,
+            settings, shared, jobs, host: None, tab: Tab::Parts, open: None, picked: Picked::default(), typed: None, typing: false, name: None, edge: None, shuffles: 0,
             past: vec![], future: vec![], dragged: None, born: 0, picture: None, heard: None, zoom: 44.0, along: 0.0, head: 0.0,
         }
     }
@@ -155,7 +162,7 @@ impl AccompanyPage {
     }
 
     fn was(&self, s: &Song) -> Was {
-        Was { template: s.template, chords: s.chords.clone(), own: s.own.clone(), parts: s.parts.iter().filter(|p| p.recipe.is_some()).cloned().collect(), picked: self.picked.clone() }
+        Was { template: s.template, vocal: s.vocal.clone(), chords: s.chords.clone(), own: s.own.clone(), parts: s.parts.iter().filter(|p| p.recipe.is_some()).cloned().collect(), picked: self.picked.clone() }
     }
 
     /// Changes the song so it can be undone. While `dragging` a number, changes in quick succession are one step.
@@ -180,7 +187,7 @@ impl AccompanyPage {
         let Some(to) = (if back { self.past.pop() } else { self.future.pop() }) else { return };
         let now = self.was(&s);
         if back { self.future.push(now) } else { self.past.push(now) }
-        (s.template, s.chords, s.own, self.picked) = (to.template, to.chords, to.own, to.picked);
+        (s.template, s.vocal, s.chords, s.own, self.picked) = (to.template, to.vocal, to.chords, to.own, to.picked);
         let mut current = vec![];
         s.parts.retain(|p| p.recipe.is_none() || (current.push(p.clone()), false).1);
         for p in to.parts {
@@ -213,13 +220,13 @@ impl AccompanyPage {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Page> {
         let mut go = None;
         self.shared.accompanying.store(true, Ordering::Relaxed); // the worker does the rest
-        let (band, mut reading, says, listening, instruments, fixed) = {
-            let v = self.shared.view.lock().unwrap();
-            (v.band.clone(), v.reading.clone(), v.band_says.clone(), v.listening, v.instruments.clone(), v.fixed.clone())
+        let (band, mut reading, says, listening, instruments, fixed, suited) = {
+            let mut v = self.shared.view.lock().unwrap();
+            (v.band.clone(), v.reading.clone(), v.band_says.clone(), v.listening, v.instruments.clone(), v.fixed.clone(), v.suited.take())
         };
         let original = self.shared.original.load(Ordering::Relaxed);
         // Work on a copy, so the lock isn't held while drawing
-        let (mut template, chords, own, meter, tracks, written, born, current) = {
+        let (mut template, vocal, tune, chords, own, meter, tracks, written, born, current) = {
             let s = self.settings.song.lock().unwrap();
             // A track that never said its name goes by its instrument
             let called = |p: &Part| {
@@ -243,7 +250,8 @@ impl AccompanyPage {
                     (reading, current) = (Some(r.clone()), true);
                 }
             }
-            (s.template, s.chords.clone(), s.own.clone(), s.meter, tracks, written, s.born, current)
+            let vocal = s.vocal.as_ref().map(|v| (v.name.clone(), v.channel, v.says.clone()));
+            (s.template, vocal, s.tune().is_some(), s.chords.clone(), s.own.clone(), s.meter, tracks, written, s.born, current)
         };
         if born != self.born {
             // Other music: nothing done to the last goes for this
@@ -252,6 +260,20 @@ impl AccompanyPage {
             self.past.clear();
             self.future.clear();
         }
+
+        // Only if they're still about the chords that are there
+        if let Some(s) = suited.filter(|_| tune) {
+            let spans = |l: &[Laid]| l.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>();
+            let now = if own.is_empty() { reading.as_ref().map_or(vec![], |r| r.chords.clone()) } else { own.clone() };
+            let differ = s.chords.iter().zip(&now).any(|(a, b)| a.n != b.n);
+            if differ && spans(&s.chords) == spans(&now) {
+                self.relay(false, s.chords, |_| {});
+            } else if !s.says.is_empty() {
+                self.shared.view.lock().unwrap().band_says = s.says;
+            }
+        }
+        // Any track with Midigen Mix on it could be a singer
+        let singers: Vec<_> = desk::strips().into_iter().filter(|s| !s.is_main()).collect();
 
         let mut step = None;
         ui.horizontal(|ui| {
@@ -270,12 +292,12 @@ impl AccompanyPage {
                 }
             });
         });
-        if tracks.is_empty() {
+        if tracks.is_empty() && singers.is_empty() && vocal.is_none() {
             ui.add_space(ui.available_height() * 0.2);
             ui.vertical_centered(|ui| {
                 ui.label(bold(if listening { "Listening…" } else { "Bring in the track to go with" }, 26.0));
                 ui.add_space(6.0);
-                ui.label(RichText::new(if listening { "Stop when it’s been through the part you want." } else { "Set its output to Midigen and play it once, or open a MIDI file.\nThen choose what to add: a bass, strings, and so on." }).color(SOFT));
+                ui.label(RichText::new(if listening { "Stop when it’s been through the part you want." } else { "Set its output to Midigen and play it once, or open a MIDI file.\nFor a vocal, put the Midigen Mix effect on its track and play the song through.\nThen choose what to add: a bass, strings, and so on." }).color(SOFT));
                 ui.add_space(14.0);
                 if ui.button("Open a MIDI file").clicked() {
                     self.open_file();
@@ -285,25 +307,60 @@ impl AccompanyPage {
         }
         ui.horizontal(|ui| {
             ui.label("Go with");
-            let shown = tracks.iter().find(|t| t.0 == template).map_or(if template == 0 { "Everything" } else { "Pick a track" }, |t| t.1.as_str());
+            let sung = vocal.as_ref().filter(|v| v.1 == 0);
+            let shown = match template {
+                SUNG => sung.map_or("Pick a track", |v| v.0.as_str()),
+                0 if !tracks.is_empty() => "Everything",
+                _ => tracks.iter().find(|t| t.0 == template).map_or("Pick a track", |t| t.1.as_str()),
+            };
+            let mut hear = None;
             let was = template;
             ComboBox::from_id_salt("template").width(210.0).truncate().selected_text(shown).show_ui(ui, |ui| {
                 for (channel, name) in &tracks {
                     ui.selectable_value(&mut template, *channel, name.as_str());
                 }
-                if tracks.len() > 1 {
+                if tracks.len() > 1 || (!tracks.is_empty() && sung.is_some()) {
                     ui.selectable_value(&mut template, 0, "Everything");
                 }
+                if !singers.is_empty() {
+                    soft(ui, "Vocals, from Midigen Mix");
+                }
+                for s in &singers {
+                    let name = s.name();
+                    if ui.selectable_label(template == SUNG && sung.is_some_and(|v| v.0 == name), &name).clicked() {
+                        template = SUNG;
+                        hear = Some(s.clone());
+                    }
+                }
             });
-            if template != was {
+            if template != was || hear.as_ref().is_some_and(|s| sung.is_none_or(|v| v.0 != s.name())) {
                 // Chords put right for one track say nothing about another
                 self.change(false, |s| (s.template, s.chords, s.own) = (template, String::new(), vec![]));
                 (self.typed, self.name, self.picked) = (None, None, Picked::default());
             }
-            if let Some(host) = &self.host {
+            if let Some(s) = hear {
+                let _ = self.jobs.send(Job::Vocal(s));
+            }
+            if template == SUNG {
+                if let Some((name, _, says)) = sung {
+                    if let Some(s) = singers.iter().find(|s| s.name() == *name) && ui.button("Read it again").on_hover_text("After you’ve played it through again").clicked() {
+                        let _ = self.jobs.send(Job::Vocal(s.clone()));
+                    }
+                    soft(ui, says);
+                }
+                return;
+            }
+            if let Some(host) = self.host.as_ref().filter(|_| !tracks.is_empty()) {
                 ui.add_space(8.0);
                 fixed_or_original(ui, host, &self.settings);
-                soft(ui, "New parts follow the timing you pick.");
+            }
+            if let Some((channel, name)) = tracks.iter().find(|t| t.0 == template) {
+                let mut melody = tune;
+                if ui.checkbox(&mut melody, "Just a melody").on_hover_text("For a vocal line or a tune with no chords: gives it chords that suit it").changed() {
+                    let new = melody.then(|| Vocal { name: name.clone(), channel: *channel, notes: vec![], says: String::new(), on: true });
+                    self.change(false, |s| (s.vocal, s.chords, s.own) = (new, String::new(), vec![]));
+                    (self.typed, self.name, self.picked) = (None, None, Picked::default());
+                }
             }
         });
 
@@ -347,13 +404,13 @@ impl AccompanyPage {
         ScrollArea::vertical().id_salt("accompany").auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width() - BAR);
             if !says.is_empty() {
-                ui.add(Label::new(RichText::new(&says).color(if says.starts_with("Saved") { SOFT } else { PINK })).wrap());
+                ui.add(Label::new(RichText::new(&says).color(if ["Saved", "Listening", "Pick your vocal", "The chords already"].iter().any(|x| says.starts_with(x)) { SOFT } else { PINK })).wrap());
             }
             match self.tab {
                 Tab::Chords => {
                     if let Some(r) = &reading {
                         named = true;
-                        self.chords(ui, r, list.clone(), band.as_deref(), meter, ready, &chords, !own.is_empty());
+                        self.chords(ui, r, list.clone(), band.as_deref(), meter, ready, &chords, !own.is_empty(), tune);
                     } else if says.is_empty() {
                         soft(ui, "Working out the chords…");
                     }
@@ -390,6 +447,11 @@ impl AccompanyPage {
         let tall = 168.0 + spare() * 0.5;
         let wide = ui.available_width();
         let Some(pic) = &self.picture else { return None };
+        if pic.end == 0 && list.is_empty() {
+            // Nothing to see yet, and nothing to zoom to
+            ui.allocate_exact_size(Vec2::new(wide, tall), Sense::hover());
+            return None;
+        }
         let end = pic.end.max(list.last().map_or(0, |c| c.to)).max(3840);
         // The whole song fills the width at the least
         let whole = wide / (end as f32 / 960.0);
@@ -455,6 +517,11 @@ impl AccompanyPage {
                     }
                 }
 
+                for n in pic.sung.iter().filter(|n| seen(x(n[0]), x(n[0] + n[1]))) {
+                    let y = roll.top() + (pic.hi - n[2]) as f32 * row;
+                    paint.rect_filled(Rect::from_min_max(pos2(x(n[0]), y - 0.5), pos2((x(n[0] + n[1]) - 1.0).max(x(n[0]) + 2.0), y + (row - 0.5).max(3.0) + 0.5)), 2.0, INK);
+                }
+
                 // While an edge is dragged, the chords either side show where it would go
                 let mut list = std::borrow::Cow::Borrowed(list);
                 if let Some((i, at)) = *edge {
@@ -473,6 +540,9 @@ impl AccompanyPage {
                     paint.rect_filled(r, 4.0, fill);
                     if !c.style.is_empty() {
                         paint.hline((r.left() + 3.0)..=(r.right() - 3.0).max(r.left() + 3.0), r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
+                    }
+                    if c.rubs {
+                        paint.hline((r.left() + 3.0)..=(r.right() - 3.0).max(r.left() + 3.0), r.top() + 1.5, Stroke::new(3.0, PINK));
                     }
                     if !c.ok {
                         paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), StrokeKind::Inside);
@@ -520,7 +590,7 @@ impl AccompanyPage {
 
     /// The Chords tab: what to do with the ones picked
     #[allow(clippy::too_many_arguments)]
-    fn chords(&mut self, ui: &mut egui::Ui, r: &Reading, mut list: Vec<Laid>, band: Option<&Band>, meter: (i32, i32), ready: bool, chords: &str, changed: bool) {
+    fn chords(&mut self, ui: &mut egui::Ui, r: &Reading, mut list: Vec<Laid>, band: Option<&Band>, meter: (i32, i32), ready: bool, chords: &str, changed: bool, tune: bool) {
         let Some(chord) = list.get(self.picked.at).cloned() else { return };
         let picked = self.picked.clone();
         let (many, several) = (picked.all.len(), picked.all.len() > 1);
@@ -610,12 +680,20 @@ impl AccompanyPage {
                 }
             });
         });
+        if tune {
+            ui.horizontal(|ui| {
+                if let Some(take) = suit_buttons(ui, list.iter().filter(|c| c.rubs).count(), &mut self.shuffles) {
+                    let only = if several { picked.all.iter().copied().collect() } else { vec![] };
+                    let _ = self.jobs.send(Job::Suit(list.clone(), only, take));
+                }
+            });
+        }
         ui.horizontal(|ui| {
             if ui.button(if self.typing { "Hide the text" } else { "Type them all" }).clicked() {
                 self.typing = !self.typing;
                 self.typed = None;
             }
-            if (changed || !chords.is_empty()) && ui.button("Use what it heard").on_hover_text("Drops your changes to the chords").clicked() {
+            if (changed || !chords.is_empty()) && ui.button(if tune { "Back to the first ones" } else { "Use what it heard" }).on_hover_text("Drops your changes to the chords").clicked() {
                 self.change(false, |s| (s.own, s.chords) = (vec![], String::new()));
                 self.typed = None;
             }
@@ -964,5 +1042,84 @@ mod tests {
         d.plugin.settings.song.lock().unwrap().born = fresh();
         d.draw(vec![]);
         assert!(d.page.past.is_empty() && d.page.future.is_empty());
+    }
+
+    #[test]
+    fn a_vocal_gets_chords_that_suit_it_and_the_parts_follow() {
+        let mut d = Desk::new();
+        // It's sung through Midigen Mix, over the bar after the piano's first
+        let line: Vec<_> = [64, 69, 68, 67].iter().enumerate().map(|(i, p)| [(i as i32 + 1) * 3840 + 50, 3300, *p, 90]).collect();
+        let (piano, played) = (d.told(), d.bass());
+        d.page.change(false, |s| {
+            s.template = SUNG;
+            s.vocal = Some(Vocal { name: "Lead Vocal".into(), channel: 0, notes: line.clone(), says: "Heard 4 notes.".into(), on: true });
+        });
+        d.settle();
+        let first = d.reading();
+        assert!(first.chords[0].rest() && first.chords[0].to == 3840 && first.chords.iter().all(|c| c.ok && !c.rubs), "{}", first.text);
+        assert!(d.bass().iter().all(|n| n[0] > 3700) && d.bass() != played);
+        // A chord that clashes is marked, and mended by itself
+        d.page.relay(false, first.chords.clone(), |l| rename(l, 1, "Eb"));
+        d.settle();
+        assert_eq!(d.reading().chords.iter().map(|c| c.rubs).collect::<Vec<_>>(), first.chords.iter().enumerate().map(|(i, _)| i == 1).collect::<Vec<_>>());
+        let fit = |d: &mut Desk, take: u32| {
+            let was = d.song().own;
+            d.page.jobs.send(Job::Suit(was.clone(), vec![], take)).unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            while d.song().own == was {
+                assert!(Instant::now() < end, "nothing changed");
+                d.draw(vec![]);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            d.settle();
+            was.iter().zip(&d.song().own).filter(|(a, b)| a.n != b.n).count()
+        };
+        assert_eq!(fit(&mut d, 0), 1);
+        assert!(d.reading().chords.iter().all(|c| !c.rubs));
+        let steps = d.page.past.len();
+        assert!(fit(&mut d, 1) > 1, "a shuffle changes more");
+        assert!(d.reading().chords.iter().all(|c| !c.rubs));
+        assert_eq!(d.page.past.len(), steps + 1);
+        // All the way back to the piano, though not past the bass being added
+        while d.page.past.len() > 1 {
+            d.page.step(true);
+        }
+        d.settle();
+        assert_eq!((d.told(), d.bass(), d.song().vocal), (piano, played, None));
+    }
+
+    #[test]
+    fn a_track_that_is_only_a_tune_gets_chords_and_keeps_up_with_it() {
+        let mut d = Desk::new();
+        let mut tune = Part { name: "Tune".into(), inst: "lead".into(), ..Part::new(4) };
+        tune.notes = [64, 69, 68, 67].iter().enumerate().map(|(i, p)| [i as i32 * 3840, 3300, *p, 90]).collect();
+        d.plugin.settings.song.lock().unwrap().put(tune, 90.0);
+        d.page.change(false, |s| {
+            s.template = 4;
+            s.vocal = Some(Vocal { name: "Tune".into(), channel: 4, notes: vec![], says: String::new(), on: true });
+        });
+        let wait = |d: &mut Desk, n: usize| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while d.song().vocal.unwrap().notes.len() != n {
+                assert!(Instant::now() < end, "it wasn't heard");
+                d.draw(vec![]);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The page may still have what it was told before
+            let told = |d: &Desk| d.plugin.shared.view.lock().unwrap().reading.as_ref().is_some_and(|r| r.length == n as i32 * 3840);
+            while !told(&d) {
+                assert!(Instant::now() < end, "the page wasn't told");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            d.settle();
+        };
+        wait(&mut d, 4);
+        assert!(d.reading().chords.iter().all(|c| c.ok && !c.rubs && !c.rest()), "{}", d.told());
+        // Played in again, a bar longer
+        let mut s = d.plugin.settings.song.lock().unwrap();
+        s.parts.iter_mut().find(|p| p.channel == 4).unwrap().notes.push([4 * 3840, 3300, 65, 90]);
+        s.touch();
+        drop(s);
+        wait(&mut d, 5);
     }
 }

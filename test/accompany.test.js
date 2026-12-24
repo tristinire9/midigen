@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { generate, starterSong, newPart, rng } from '../src/engine.js';
 import { listen, chordText, useChords, placeChords, describeListening } from '../src/listen.js';
 import { accompany, linesFor, lineFor, leading, muddy, LINES, MANNERS, FEELINGS, ACCOMPANISTS } from '../src/accompany.js';
-import { accompanists, listenTo, addPart } from '../src/plugin.js';
+import { accompanists, listenTo, addPart, suitTune } from '../src/plugin.js';
 import { INSTRUMENTS, STARTERS } from '../src/presets.js';
 import { parseChord, mod12, keyName } from '../src/theory.js';
 
@@ -254,4 +254,35 @@ test('a long song is quick', () => {
   const h = hear(notes, { length: 150 * 3840 });
   for (const w of [want('bass', { line: 'walking' }), want('strings', { line: 'held', mood: 'dreamy' }), want('strings', { line: 'counter' })]) accompany(h, w, ms);
   assert.ok(performance.now() - from < 4000);
+});
+
+test('a vocal on its own is given chords that suit it, and parts that keep out of its way', () => {
+  // Bars 2 to 9, a little late, with a G sharp the key hasn't got
+  const tune = [64, 69, 65, 67, 68, 60, 65, 64].map((p, i) => [(i + 1) * 3840 + 37 * (i % 3), 3300, p, 90]);
+  const ask = { parts: [], tune, bar: 3840, meter: [4, 4], length: 9 * 3840, pedalIn: 64, chords: '', own: [] };
+  const r = JSON.parse(listenTo(JSON.stringify(ask)));
+  assert.deepEqual([r.chords[0].n, r.chords[0].to, r.chords.at(-1).to, r.strikes], ['NC', 3840, 9 * 3840, []]);
+  assert.ok(r.chords.every((c) => c.ok && !c.rubs), r.text);
+  assert.ok(new Set(r.chords.map((c) => c.n)).size > 3, r.text);
+  // One put in by hand that rubs is marked, and it alone is mended
+  const own = r.chords.map(({ n, from, to }) => ({ n, from, to, style: '' }));
+  own[2].n = 'Ab';
+  assert.deepEqual(JSON.parse(listenTo(JSON.stringify({ ...ask, own }))).chords.map((c) => c.rubs), own.map((_, i) => i === 2));
+  const fit = (take, picked = []) => JSON.parse(suitTune(JSON.stringify({ chords: own, tune, picked, take }))).chords;
+  const differ = (a) => a.flatMap((c, i) => (c.n === own[i].n ? [] : [i]));
+  assert.deepEqual(differ(fit(0)), [2]);
+  for (const take of [1, 2, 3]) {
+    const now = fit(take);
+    assert.ok(differ(now).length > 2 && now.every((c, i) => c.from === own[i].from && c.to === own[i].to));
+    assert.ok(JSON.parse(listenTo(JSON.stringify({ ...ask, own: now }))).chords.every((c) => !c.rubs));
+    assert.ok(differ(fit(take, [2, 3])).every((i) => i === 2 || i === 3));
+  }
+  for (const inst of ['bass', 'strings', 'piano']) {
+    const want = { inst, mood: 'match', style: 'match', line: 'auto', density: 1, octave: 0, seed: 1 };
+    const p = JSON.parse(addPart(JSON.stringify({ ...ask, want, tempos: [{ t: 0, us: 600000 }], fadeCc: 11, pedalOut: 64, others: [], bass: false })));
+    assert.ok(p.notes.length > 6 && p.notes.every((n) => n[0] > 3600));
+    if (inst === 'bass') continue;
+    const long = p.notes.filter(([t, d, q]) => tune.some((s) => [1, 11].includes((((q - s[2]) % 12) + 12) % 12) && Math.min(t + d, s[0] + s[1]) - Math.max(t, s[0]) > 960));
+    assert.ok(long.length <= p.notes.length * 0.1, `${inst}: ${long.length} of ${p.notes.length} rub`);
+  }
 });
