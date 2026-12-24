@@ -95,6 +95,21 @@ impl Chord {
     }
 }
 
+/// What every one of these chords asks for alike, as `commonAsks` in `src/theory.js`. A chord added asks for it too.
+pub fn common_asks(chords: &[Chord]) -> Chord {
+    let mut out = Chord::default();
+    let Some(first) = chords.first() else { return out };
+    for of in std::iter::once(None).chain(first.parts.keys().map(|id| Some(*id))) {
+        for how in [false, true] {
+            let want = first.asks(of, how);
+            if !want.is_empty() && chords.iter().all(|c| c.asks(of, how) == want) {
+                out.ask(of, how, want);
+            }
+        }
+    }
+    out
+}
+
 /// A sketch fitted to music that's already there
 #[derive(Deserialize)]
 pub struct Fitted {
@@ -203,6 +218,8 @@ pub struct Placed {
     pub to: i32,
     /// False if the chord can't be read, and so is silent
     pub ok: bool,
+    /// What each part plays on it, by the part's id
+    pub plays: BTreeMap<u32, String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -92,11 +92,6 @@ export const styleIn = (playing, inst) => {
   const I = INSTRUMENTS[inst];
   return PLAYING[playing]?.[I.drums ? 'drums' : I.bass ? 'bass' : 'chords'] ?? I.style;
 };
-/** The way of playing every part shares, or '' when they differ. */
-export function playingOf({ parts, playing }) {
-  const fits = (id) => parts.every((p) => p.style === styleIn(id, p.inst));
-  return PLAYING[playing] && fits(playing) ? playing : Object.keys(PLAYING).find(fits) ?? '';
-}
 
 // vel: louder or softer. range: how far accents swing. shift: register in semitones.
 // legato: note length. skip: chance of leaving out a weak note. roll: ms between

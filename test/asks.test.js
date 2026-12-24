@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generate, starterSong, newPart } from '../src/engine.js';
 import { HOWS, WHOLE, INSTRUMENTS, stylesFor } from '../src/presets.js';
-import { carryOver } from '../src/theory.js';
+import { carryOver, commonAsks, parseChord } from '../src/theory.js';
 import { suggest } from '../src/suggest.js';
 
 const song = (parts, asks = [], n = 4) => ({
@@ -96,4 +96,37 @@ test('what a chord asks stays with it', () => {
   assert.deepEqual(typed[2], { ...was[1] });
   const more = suggest({ ...song([newPart('piano', 1)], [{}, ask]) }, [1], 0);
   assert.deepEqual(more.chords[more.from].parts, ask.parts);
+});
+
+test('a chord’s own choice decides, whatever the part usually plays', () => {
+  for (const inst of ['piano', 'bass', 'strings', 'cello', 'basses', 'drums']) for (const want of stylesFor(inst)) {
+    const [was] = notesOf([newPart(inst, 1, { style: want, pedal: false })]);
+    for (const style of stylesFor(inst)) {
+      const [now] = notesOf([newPart(inst, 1, { style, pedal: false })], all({ parts: { 1: { plays: want } } }));
+      assert.deepEqual(now, was, `${inst} ${style} asked for ${want}`);
+    }
+  }
+});
+
+test('a chord added or typed joins in with what the rest all do', () => {
+  const was = song([newPart('piano', 1)], [{ style: 'arps', how: 'warm' }, { style: 'arps' }, { style: 'arps' }, { style: 'arps' }]).chords;
+  assert.deepEqual(commonAsks(was), { style: 'arps' });
+  const typed = carryOver([...was.map((c) => c.n), 'Dm'].map((n) => ({ n, len: 4, nudge: 0 })), was);
+  assert.equal(typed[4].style, 'arps');
+  assert.deepEqual(commonAsks([]), {});
+});
+
+test('the bass never sits a semitone under a note of the chord', () => {
+  const texts = ['Dm9', 'G13', 'Cmaj9', 'Am7', 'A7b13', 'Fmaj7', 'Bm7b5', 'E7#9', 'Csus4', 'C/E', 'Cadd9', 'Ebmaj7', 'F#dim7', 'G/F'];
+  for (const inst of ['bass', 'synthbass', 'basses']) for (const style of stylesFor(inst)) for (let seed = 1; seed <= 4; seed++) for (const density of [0, 1, 2]) {
+    const s = { ...song([newPart(inst, 1, { style, density })]), seed, chords: texts.map((n) => ({ n, len: 4, nudge: 0 })) };
+    const r = generate(s);
+    for (const n of r.parts[0].notes) {
+      const c = r.chords.findLast((x) => x.tick <= n.t + 60);
+      const chord = parseChord(c.n);
+      const pc = n.p % 12;
+      if (pc === chord.bass % 12) continue;
+      assert.ok(!chord.iv.some((v) => (chord.root + v) % 12 === (pc + 1) % 12), `${inst} ${style} ${c.n} ${n.p}`);
+    }
+  }
 });

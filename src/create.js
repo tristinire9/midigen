@@ -4,7 +4,7 @@
 import { parseChord, parseProgression, progressionText, diatonic, bassNames, keyName, rebar, carryOver } from './theory.js';
 import { FADE_INPUTS } from './shape.js';
 import { INSTRUMENTS, styleName, stylesFor, MOODS, GROOVES, BEATS, PEDAL_INPUTS, STARTERS, WHOLE, HOWS } from './presets.js';
-import { generate, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
+import { generate, playsOn, starterSong, songKey, barOf, unitOf, PPQ } from './engine.js';
 import { suggest } from './suggest.js';
 import { toMidi } from './midi.js';
 
@@ -77,7 +77,8 @@ export function createPlay(json) {
     text: progressionText(sketch.chords, bar, unitOf(sketch.beat)),
     palette: diatonic(songKey(sketch), sketch.chords.some((c) => /7|9|11|13/.test(c.n))),
     basses: bassNames(songKey(sketch)),
-    chords: r.chords.slice(0, sketch.chords.length).map((c) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n) })),
+    chords: r.chords.slice(0, sketch.chords.length).map((c, i) => ({ from: c.tick * K, to: c.end * K, ok: !!parseChord(c.n),
+      plays: Object.fromEntries(sketch.parts.map((p) => [p.id, playsOn(p, sketch.chords[i]).style])) })),
     pedal: pedalNote(pedal, r.parts),
     parts: r.parts.map((p) => ({
       id: p.id, long: !!INSTRUMENTS[p.inst].long, name: p.name, channel: p.channel, drums: p.drums, mute: p.mute,

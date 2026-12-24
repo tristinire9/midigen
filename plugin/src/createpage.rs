@@ -2,7 +2,7 @@
 use crate::Settings;
 use crate::advice::Named;
 use crate::brain::{Job, Shared};
-use crate::create::{Chord, Choices, Made, Player, Sketch, Tune};
+use crate::create::{common_asks, Chord, Choices, Made, Player, Sketch, Tune};
 use crate::mixpage::{BAR, choose, soft};
 use crate::edit::Edit;
 use crate::song::Part;
@@ -194,18 +194,6 @@ fn remove(tune: &mut Tune, made: Option<&Made>, id: u32) {
     for c in &mut tune.chords {
         c.parts.remove(&id);
     }
-}
-
-/// Styles a held pedal would undo or smear, as in `src/engine.js`
-const DRY: [&str; 2] = ["short", "fancy"];
-
-fn restyle(c: &Choices, p: &mut Player, style: String) {
-    // The foot comes off for these, and can be put back under More
-    let dry = DRY.contains(&style.as_str());
-    if dry != DRY.contains(&p.style.as_str()) {
-        p.pedal = !dry && c.instruments.iter().any(|i| i.id == p.inst && i.pedal);
-    }
-    p.style = style;
 }
 
 /// A chord's name and the bass note written after it, if any: G/F# is G and F#, and C6/9 has none
@@ -432,7 +420,7 @@ impl CreatePage {
         });
         if self.playing {
             (self.typed, self.cursor) = (None, None);
-            return asks(ui, tune, c, &self.picked);
+            return asks(ui, tune, c, made, &self.picked);
         }
         let mut text = self.typed.clone().or(made.map(|m| m.text.clone())).unwrap_or_default();
         let out = TextEdit::multiline(&mut text).id(egui::Id::unique(TEXT)).desired_rows(2).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 6)).font(FontId::proportional(16.0)).show(ui);
@@ -482,7 +470,8 @@ impl CreatePage {
             for n in &m.palette {
                 if ui.button(n).clicked() {
                     let at = if self.first { 0 } else { (self.picked.last() + 1).min(tune.chords.len()) };
-                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, ..Default::default() });
+                    let usual = common_asks(&tune.chords);
+                    tune.chords.insert(at, Chord { n: n.clone(), len: bar, ..usual });
                     self.picked = Picked::from(at, 1);
                     self.first = false;
                 }
@@ -576,7 +565,6 @@ impl CreatePage {
         let instruments = names(&c.instruments, |i| (&i.id, &i.name));
         let mut gone = None;
         let several = tune.parts.len() > 1;
-        let (chords, count) = (&tune.chords, tune.chords.len());
         for (i, p) in tune.parts.iter_mut().enumerate() {
             let Some(kind) = c.instruments.iter().find(|k| k.id == p.inst) else { continue };
             let open = self.open == Some(p.id);
@@ -586,9 +574,6 @@ impl CreatePage {
                 ui.painter().rect_filled(area, 3.0, if p.mute { LINE } else { COLOURS[i % 6] });
                 if let Some(inst) = choose(ui, ("inst", p.id), 175.0, &p.inst, &instruments) {
                     swap(c, p, &inst);
-                }
-                if let Some(style) = choose(ui, ("style", p.id), 205.0, &p.style, &kind.styles) {
-                    restyle(c, p, style);
                 }
                 let usual = made.and_then(|m| m.parts.iter().find(|x| x.id == p.id)).map_or(0, |x| x.channel);
                 ComboBox::from_id_salt(("channel", p.id)).width(74.0).height(240.0).selected_text(format!("Ch {}", if p.channel > 0 { p.channel } else { usual })).show_ui(ui, |ui| {
@@ -608,13 +593,6 @@ impl CreatePage {
                     gone = Some(p.id);
                 }
             });
-            let others = chords.iter().filter(|c| !c.style.is_empty() || !c.asks(Some(p.id), false).is_empty()).count();
-            if others > 0 {
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    soft(ui, format!("Plays what Chords says on {others} of {count} chords"));
-                });
-            }
             if open {
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
@@ -796,14 +774,14 @@ fn song(ui: &mut egui::Ui, tune: &mut Tune, bar: &mut i32, repeat: &mut u32, sha
 }
 
 /// A row for each instrument, with what it plays on the selected chords and how
-fn asks(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
+fn asks(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, made: Option<&Made>, picked: &Picked) {
     let mut new = None;
     let chosen: Vec<&Chord> = picked.all.iter().filter_map(|i| tune.chords.get(*i)).collect();
-    let any = |how| chosen.iter().any(|c| !c.asks(None, how).is_empty());
-    let (what_all, how_all) = (any(false), any(true));
+    let how_all = chosen.iter().any(|c| !c.how.is_empty());
     egui::Grid::new("asks").num_columns(3).spacing(Vec2::new(12.0, 6.0)).show(ui, |ui| {
         soft(ui, match chosen.as_slice() {
-            [one] => format!("On {}", one.n),
+            many if many.len() == tune.chords.len() => "On every chord".into(),
+            [one] => format!("On just {}", one.n),
             many => format!("On {} chords", many.len()),
         });
         soft(ui, "Plays");
@@ -822,20 +800,25 @@ fn asks(ui: &mut egui::Ui, tune: &mut Tune, c: &Choices, picked: &Picked) {
                     ui.label(bold("All", 15.0));
                 }
             });
-            let usually = match (part, kind) {
-                (Some(_), _) if what_all => "Same as all".into(),
-                (Some(p), Some(k)) => format!("Usual: {}", k.styles.iter().find(|s| s.id == p.style).map_or("", |s| s.name.as_str())),
-                _ => "Each its own".to_string(),
-            };
             let manner = if of.is_some() && how_all { "Same as all" } else { "To suit the mood" };
             let plays = kind.map_or(&c.whole, |k| &k.styles);
-            for (how, width, usual, list) in [(false, 235.0, usually.as_str(), plays), (true, 175.0, manner, &c.hows)] {
-                let mut all = chosen.iter().map(|c| list.iter().find(|n| n.id == c.asks(of, how)));
+            for (how, width, usual, list) in [(false, 235.0, if of.is_some() { "" } else { "Each its own" }, plays), (true, 175.0, manner, &c.hows)] {
+                // What an instrument really plays there, wherever that was chosen
+                let real = |i: usize, c: &'_ Chord| -> String {
+                    match part.filter(|_| !how) {
+                        Some(p) if c.asks(of, false).is_empty() || !list.iter().any(|n| n.id == c.asks(of, false)) => {
+                            let heard = made.and_then(|m| m.chords.get(i)?.plays.get(&p.id));
+                            if c.style.is_empty() { p.style.clone() } else { heard.unwrap_or(&p.style).clone() }
+                        }
+                        _ => c.asks(of, how).into(),
+                    }
+                };
+                let mut all = picked.all.iter().filter_map(|i| Some((*i, tune.chords.get(*i)?))).map(|(i, c)| { let id = real(i, c); list.iter().find(|n| n.id == id) });
                 let first = all.next().flatten();
                 let same = all.all(|n| n.map(|n| &n.id) == first.map(|n| &n.id));
                 let shown = if same { first.map_or(usual, |n| n.name.as_str()) } else { "Different on each" };
                 ComboBox::from_id_salt(("ask", of, how)).width(width).height(300.0).truncate().selected_text(shown).show_ui(ui, |ui| {
-                    if ui.selectable_label(same && first.is_none(), usual).clicked() {
+                    if !usual.is_empty() && ui.selectable_label(same && first.is_none(), usual).clicked() {
                         new = Some((of, how, String::new()));
                     }
                     for n in list {
@@ -1027,16 +1010,24 @@ mod tests {
         let mut p = fresh_part(&c, "piano", 3).unwrap();
         (p.level, p.channel) = (80, 5);
         assert!(p.pedal);
-        for style in DRY {
-            restyle(&c, &mut p, style.into());
-            assert!(!p.pedal, "{style} notes come with the foot off");
-            restyle(&c, &mut p, "ballad".into());
-            assert!(p.pedal);
-        }
         swap(&c, &mut p, "strings");
         assert_eq!((p.id, p.style.as_str(), p.level, p.channel, p.pedal), (3, "hold", 80, 5, false));
         swap(&c, &mut p, "drums");
         assert_eq!((p.style.as_str(), p.channel), ("kit", 0));
+    }
+
+    #[test]
+    fn an_added_chord_joins_in_with_what_the_rest_all_do() {
+        let mut chords = vec![Chord::default(), Chord::default()];
+        for c in &mut chords {
+            c.ask(None, false, "arps");
+            c.ask(Some(2), true, "warm");
+        }
+        chords[0].ask(None, true, "growing");
+        let c = common_asks(&chords);
+        assert_eq!((c.asks(None, false), c.asks(None, true), c.asks(Some(2), true)), ("arps", "", ""), "the last word to everyone went for part 2 as well");
+        chords[0].ask(Some(2), true, "warm");
+        assert_eq!(common_asks(&chords).asks(Some(2), true), "warm");
     }
 
     #[test]

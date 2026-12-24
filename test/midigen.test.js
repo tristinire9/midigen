@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { overBass, bassNames, chordsBefore, parseChord, parseProgression, progressionText, detectKey, diatonic, keyName, rebar } from '../src/theory.js';
-import { generate, starterSong, newPart, setStyle, barOf, unitOf } from '../src/engine.js';
+import { generate, starterSong, newPart, barOf, unitOf } from '../src/engine.js';
 import { suggest } from '../src/suggest.js';
-import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn, playingOf } from '../src/presets.js';
+import { INSTRUMENTS, MOODS, GROOVES, BEATS, STARTERS, PLAYING, stylesFor, styleIn } from '../src/presets.js';
 import { toMidi } from '../src/midi.js';
 import { zip } from '../src/zip.js';
 
@@ -387,17 +387,6 @@ test('tension builds, tinkles are high and soft, and fancy players take turns', 
   assert.ok(mean(tinkle, 'v') < mean(play(newPart('piano', 1, { style: 'pulse' }))[0], 'v'));
   const [a, b] = play(newPart('piano', 1, { style: 'fancy' }), newPart('strings', 2, { style: 'fancy' }));
   assert.ok(inBar(a, 0).length > inBar(b, 0).length && inBar(b, 1).length > inBar(a, 1).length);
-});
-
-test('the way of playing is recognised, and quick runs lift the pedal', () => {
-  const song = starterSong('lateNight');
-  assert.equal(playingOf(song), '');
-  for (const playing in PLAYING) {
-    song.playing = playing;
-    for (const p of song.parts) setStyle(p, styleIn(playing, p.inst));
-    assert.equal(playingOf(song), playing);
-    assert.equal(song.parts[0].pedal, playing !== 'fancy');
-  }
 });
 
 test('a chord can have any bass note, typed or picked', () => {

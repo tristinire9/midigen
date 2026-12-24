@@ -34,12 +34,6 @@ export function newPart(inst, id, over = {}) {
 // A held pedal would undo short notes and smear quick runs, so the foot comes off for these
 const DRY = ['short', 'fancy'];
 
-/** Gives a part another way of playing. Its pedal only changes when the style calls for it. */
-export function setStyle(part, style) {
-  if (DRY.includes(style) !== DRY.includes(part.style)) part.pedal = INSTRUMENTS[part.inst].pedal && !DRY.includes(style);
-  part.style = style;
-}
-
 export function starterSong(id) {
   const s = STARTERS[id];
   return {
@@ -117,6 +111,15 @@ function passing(chord, scale) {
   return { tones, steps: [...scale.filter((s) => tones.includes(s) || !tones.some((t) => !scale.includes(t) && [1, 11].includes(mod12(t - s)))), ...tones] };
 }
 
+// Notes a bass can lean on under a chord. One a semitone below a note of the chord grinds against it,
+// even octaves apart, so those are out: E under Dm9, which has an F, or B under Cmaj7.
+function firm(chord, scale) {
+  const tones = chord.iv.map((v) => mod12(chord.root + v));
+  const near = (p, by) => tones.includes(mod12(p + by));
+  const fits = (p) => p === mod12(chord.bass) || (!near(p, 1) && (tones.includes(p) || !near(p, -1)));
+  return { tones: tones.filter(fits), steps: [...new Set([mod12(chord.bass), ...tones, ...scale])].filter(fits) };
+}
+
 /** Where the bar divides in two, on a beat: 2 and 2 in 4/4, 2 and 1 in 3/4. */
 const halfOf = (bar, pulse) => Math.ceil(bar / pulse / 2 - EPS) * pulse;
 
@@ -164,18 +167,22 @@ function lookOf(style, song) {
   return { style, beatId, beat: BEATS[beatId], sixteenths: inSixteenths(BEATS[beatId]) };
 }
 
+/** The part as it plays on a chord: its style, and how busy it is. */
+export function playsOn(part, chord) {
+  const own = chord.parts?.[part.id]?.plays;
+  if (stylesFor(part.inst).includes(own)) return { ...part, style: own };
+  if (PLAYING[chord.style]) return { ...part, style: styleIn(chord.style, part.inst) };
+  return STARTERS[chord.style] ? playedIn(chord.style, part) : part;
+}
+
 /**
  * What a part plays on a chord, and how. The chord's word to this one part comes first, then its word
  * to everyone, then what the part usually plays. What and how are looked up apart, so neither changes the other.
  */
 function askedOf(part, chord) {
   const I = INSTRUMENTS[part.inst];
-  const own = chord.parts?.[part.id];
-  const how = HOWS[own?.how] ?? HOWS[chord.how] ?? null;
-  let plays = part;
-  if (stylesFor(part.inst).includes(own?.plays)) plays = { ...part, style: own.plays };
-  else if (PLAYING[chord.style]) plays = { ...part, style: styleIn(chord.style, part.inst) };
-  else if (STARTERS[chord.style]) plays = playedIn(chord.style, part);
+  const how = HOWS[chord.parts?.[part.id]?.how] ?? HOWS[chord.how] ?? null;
+  let plays = playsOn(part, chord);
   // Cinematic comes to different notes when it's short: driving ones, not held
   if (plays.style === 'cinematic') plays = { ...plays, style: how?.short ? 'drive' : I.bass ? 'roots' : I.long ? 'hold' : 'arpUpDown' };
   return { part: plays, how, dry: !!how?.short || (plays.style !== part.style && DRY.includes(plays.style)) };
@@ -809,12 +816,18 @@ function vary(hits, c, { human, pulse, sixteenths }, rand) {
 const bassRoot = (c, I, shift) => near(c.chord.bass, I.center + shift - 2, I.lo + shift, I.hi + shift);
 
 function bassLine(part, c, next, I, shift, ctx, emit, rand) {
-  const { mood, beat, bar, pulse, scale, human, rise, quickest } = ctx;
+  const { song, mood, beat, bar, pulse, scale, human, rise, quickest } = ctx;
   const lo = I.lo + shift;
   const hi = I.hi + shift;
   const root = bassRoot(c, I, shift);
   const fifthIv = c.chord.iv.find((v) => v >= 6 && v <= 8) ?? 0;
-  const fifth = near(c.chord.root + fifthIv, root + 4, lo, hi);
+  const { tones, steps } = firm(c.chord, scale);
+  // The root again if the fifth would grind, as it does under a flat sixth or thirteenth
+  // Down here a step away from the piano's left hand is only mud
+  const lefts = song.parts.filter((x) => !x.mute && x.id !== part.id && INSTRUMENTS[x.inst].left).map((x) => near(c.chord.bass, INSTRUMENTS[x.inst].left + x.octave * 12, 0, 127));
+  const clear = (p) => !lefts.some((l) => p !== l && Math.abs(p - l) < 3);
+  const solid = (p) => (steps.includes(mod12(p)) && clear(p) ? p : root);
+  const fifth = solid(near(c.chord.root + fifthIv, root + 4, lo, hi));
   const { style, density } = part;
   const base = 0.7 + mood.legato * 0.3;
   const len = () => clamp(base + gauss(rand) * 0.08 * human, 0.4, 1.02);
@@ -842,7 +855,7 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
       if (density === 1 && h.d >= 1 && h.t + h.d < c.e + EPS) emit(c, h.t + h.d - 0.5, 0.45, odd ? root : fifth, 0.78);
     });
   } else if (style === 'arpUp') {
-    const third = near(c.chord.root + (c.chord.iv.find((v) => v >= 2 && v <= 5) ?? 0), root + 15, lo, hi + 5);
+    const third = solid(near(c.chord.root + (c.chord.iv.find((v) => v >= 2 && v <= 5) ?? 0), root + 15, lo, hi + 5));
     const run = [root, fifth > root ? fifth : root, root + 12 <= hi + 5 ? root + 12 : root, third > root ? third : root];
     let from = 0;
     grid(rate(density, pulse)).forEach((h, i) => {
@@ -859,7 +872,6 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
   } else if (style === 'fancy') {
     // Octaves and fifths in eighths, then a quick climb into each new bar or chord
     const goal = next.chord.rest ? root : near(next.chord.bass, root, lo, hi);
-    const { steps } = passing(c.chord, scale);
     const step = Math.max(quickest, density ? 0.25 : 0.5);
     const beats = beatsOf(c, pulse);
     beats.forEach((b, i) => {
@@ -899,26 +911,28 @@ function bassLine(part, c, next, I, shift, ctx, emit, rand) {
       emit(c, h.t, h.d * 0.8 * len(), up ? top : root, up ? 0.88 : 1.03);
     });
   } else {
-    // Walking: root on arrival, chord and scale steps between, then a step into the next chord
+    // Walking: root on arrival, chord and scale steps between, then the closest firm note to the next chord
     const hits = grid(density === 0 ? Math.min(bar, pulse * 2) : pulse);
-    const tones = c.chord.iv.map((v) => mod12(c.chord.root + v));
     const goal = next.chord.rest ? root : near(next.chord.bass, root, lo, hi);
+    const strong = tones.length > 1 ? tones : steps;
     let p = root;
     hits.forEach((h, i) => {
       if (i === 0) p = root;
       else if (i === hits.length - 1) {
         const side = p > goal ? 1 : -1;
-        p = goal + side * (scale.includes(mod12(goal + side * 2)) && rand() < 0.4 ? 2 : 1);
+        const ways = [1, 2, -1, -2, 3, 4, 5, -5, -3, -4].map((by) => goal + side * by).filter((q) => q >= lo && q <= hi && steps.includes(mod12(q)) && clear(q));
+        // Not the note just played, if there's another way in
+        const fresh = ways.filter((q) => q !== p);
+        p = (fresh.length > 1 && Math.abs(fresh[1] - goal) < 3 && rand() < 0.3 ? fresh[1] : fresh[0]) ?? ways[0] ?? root;
       } else {
         const dir = goal === root ? (rand() < 0.5 ? 1 : -1) : goal > p ? 1 : -1;
-        const pool = i % 2 === 0 ? tones : [...scale, ...tones];
+        const pool = i % 2 === 0 ? strong : steps;
         let q = p + dir;
-        while (!pool.includes(mod12(q)) || (i % 2 === 0 && Math.abs(q - p) < 2)) q += dir;
-        if (q > hi || q < lo) { q = p - dir; while (!pool.includes(mod12(q))) q -= dir; }
-        p = q;
+        while (!pool.includes(mod12(q)) || !clear(q) || (i % 2 === 0 && Math.abs(q - p) < 2)) q += dir;
+        if (q > hi || q < lo) { q = p - dir; while (!pool.includes(mod12(q)) || !clear(q)) q -= dir; }
+        p = q > hi || q < lo ? root : q;
       }
-      p = clamp(p, lo, hi + 2);
-      emit(c, h.t, h.d * 0.95 * len(), p, bar === 4 && stepIn(h.t, bar, pulse) % 2 ? 1.04 : 0.98); // two and four lead in 4/4
+            emit(c, h.t, h.d * 0.95 * len(), p, bar === 4 && stepIn(h.t, bar, pulse) % 2 ? 1.04 : 0.98); // two and four lead in 4/4
       if (density === 2 && rand() < 0.35 && h.d >= 1 && i < hits.length - 1) emit(c, h.t + 0.5, 0.3, p, 0.72);
     });
   }

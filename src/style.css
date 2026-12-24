@@ -76,7 +76,6 @@ svg text{font-size:13px;fill:var(--soft)}
 .pickrow p{margin:0;color:var(--soft)}
 .asks{display:grid;grid-template-columns:minmax(90px,2fr) 3fr 3fr;gap:6px 10px;align-items:center;margin-top:10px}
 .asks b{font-size:14px}.asks span{display:flex;align-items:center;gap:8px}.asks i{flex:none;width:12px;height:12px;border-radius:3px}.asks select{margin:0}
-.part .differs{margin:0 0 4px 20px;font-size:14px;color:var(--soft)}
 #bassRow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 #bassRow select{width:auto}
 #palette button{min-width:52px;padding-inline:10px;background:var(--field)}

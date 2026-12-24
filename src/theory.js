@@ -173,6 +173,19 @@ export function parseProgression(text, barLen, unit = 1) {
 /** What a chord asks the players for, if anything: what to play, how, and the same for single parts. */
 export const asksOf = ({ style, how, parts }) => ({ ...(style ? { style } : {}), ...(how ? { how } : {}), ...(parts && Object.keys(parts).length ? { parts } : {}) });
 
+/** What every one of these chords asks for alike, which a chord added among them should ask for too. */
+export function commonAsks(chords) {
+  if (!chords.length) return {};
+  const same = (of) => (chords.every((c) => of(c) === of(chords[0])) ? of(chords[0]) : undefined);
+  const parts = {};
+  for (const id in chords[0].parts) {
+    const own = {};
+    for (const k of ['plays', 'how']) { const v = same((c) => c.parts?.[id]?.[k]); if (v) own[k] = v; }
+    if (Object.keys(own).length) parts[id] = own;
+  }
+  return asksOf({ style: same((c) => c.style), how: same((c) => c.how), parts });
+}
+
 /** Carries over what typing can't say, its timing and what it's asked to play, from the chords as they were before. */
 export function carryOver(chords, was) {
   const same = (a, b) => a && b && a.n === b.n;
@@ -182,9 +195,10 @@ export function carryOver(chords, was) {
   while (tail < Math.min(chords.length, was.length) - head && same(chords.at(-1 - tail), was.at(-1 - tail))) tail++;
   // Between those, a chord that was only retyped is still the same one
   const level = chords.length === was.length;
+  const usual = commonAsks(was);
   return chords.map((c, i) => {
     const old = i < head || level ? was[i] : i >= chords.length - tail ? was[i - chords.length + was.length] : null;
-    return old ? { ...c, nudge: old.nudge, ...asksOf(old) } : c;
+    return old ? { ...c, nudge: old.nudge, ...asksOf(old) } : { ...c, ...usual };
   });
 }
 
