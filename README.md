@@ -84,6 +84,8 @@ It isn't signed with a paid certificate. If Mac blocks it, run `xattr -dr com.ap
 3. For each part, add an instrument track with the sound you want, set its input to **Midigen** on that part's channel (shown beside it), and turn on its monitor button.
 4. Press play. The parts follow your song's tempo.
 
+A long song is wider than the window. Scroll over the picture with the mouse wheel, or drag the bar under it. **−** and **+** zoom out and in, and it follows along as the song plays.
+
 Under **In your song**, choose the bar it starts at and how many times it goes round. Each time round is played a little differently. If your song isn't in the beat's time signature, it tells you.
 
 To keep the result, record onto those tracks and untick **Play in the song**. Or use **Save MIDI**, which includes the pedal and swells, and drag the file in.

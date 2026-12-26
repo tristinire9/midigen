@@ -20,6 +20,7 @@ pub mod meter;
 mod mixpage;
 pub mod player;
 pub mod song;
+mod view;
 pub mod window;
 
 use accompanypage::AccompanyPage;

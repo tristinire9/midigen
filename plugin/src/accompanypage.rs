@@ -9,9 +9,9 @@ use crate::fixpage::fixed_or_original;
 use crate::laid::{self, Laid};
 use crate::mixpage::{BAR, choose, soft};
 use crate::song::{Part, Song, fresh};
+use crate::view::View;
 use crate::window::{FIELD, INK, LINE, PINK, Page, RED, SOFT, bold, menu_button, pick, spare};
 use crossbeam::channel::Sender;
-use egui::scroll_area::ScrollSource;
 use egui::{self, Align, Align2, ComboBox, CursorIcon, FontFamily, FontId, Key, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Vec2, pos2};
 use nice_plug::context::gui::GuiContext;
 use std::sync::Arc;
@@ -20,8 +20,6 @@ use std::time::{Duration, Instant};
 
 const BUSY: [(u8, &str); 3] = [(0, "Sparse"), (1, "Medium"), (2, "Busy")];
 const OCTAVES: [(i32, &str); 3] = [(-1, "−1"), (0, "Normal"), (1, "+1")];
-/// Points to a beat, at most
-const CLOSEST: f32 = 200.0;
 /// Height of the row of chords
 const ROW: f32 = 30.0;
 
@@ -110,10 +108,7 @@ pub struct AccompanyPage {
     picture: Option<Picture>,
     /// The chords as they were heard, and in which music, so going back to them needs no wait
     heard: Option<(u64, Arc<Reading>)>,
-    /// Points to a beat, and how far along the picture is
-    zoom: f32,
-    along: f32,
-    head: f32,
+    view: View,
 }
 
 /// Something the user did to one part
@@ -138,7 +133,7 @@ impl AccompanyPage {
     pub fn new(settings: Arc<Settings>, shared: Arc<Shared>, jobs: Sender<Job>) -> Self {
         Self {
             settings, shared, jobs, host: None, tab: Tab::Parts, open: None, picked: Picked::default(), typed: None, typing: false, name: None, edge: None,
-            past: vec![], future: vec![], dragged: None, born: 0, picture: None, heard: None, zoom: 44.0, along: 0.0, head: 0.0,
+            past: vec![], future: vec![], dragged: None, born: 0, picture: None, heard: None, view: View::default(),
         }
     }
 
@@ -248,7 +243,7 @@ impl AccompanyPage {
         if born != self.born {
             // Other music: nothing done to the last goes for this
             (self.born, self.dragged, self.typed, self.name, self.edge) = (born, None, None, None, None);
-            (self.picked, self.along) = (Picked::default(), 0.0);
+            (self.picked, self.view.along) = (Picked::default(), 0.0);
             self.past.clear();
             self.future.clear();
         }
@@ -331,11 +326,7 @@ impl AccompanyPage {
             ui.spacing_mut().item_spacing.x = 4.0;
             tabs(ui, &mut self.tab, &TABS);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (name, by, hint) in [("+", 1.5, "Closer"), ("−", 1.0 / 1.5, "Further away")] {
-                    if ui.add(egui::Button::new(bold(name, 15.0)).min_size(Vec2::new(34.0, 32.0))).on_hover_text(hint).clicked() {
-                        self.zoom_by(by, ui.max_rect().width());
-                    }
-                }
+                self.view.buttons(ui);
                 if let Some(r) = &reading {
                     let n = list.iter().filter(|c| !c.rest()).count();
                     ui.add_space(6.0);
@@ -378,140 +369,109 @@ impl AccompanyPage {
         go
     }
 
-    /// Goes closer or further, keeping the middle where it is
-    fn zoom_by(&mut self, by: f32, wide: f32) {
-        let was = self.zoom;
-        self.zoom = (was * by).clamp(0.5, CLOSEST);
-        self.along = (self.along + wide / 2.0) * self.zoom / was - wide / 2.0;
-    }
-
     /// The chords, and the notes under them: the track in grey, and each new part in its colour
     fn stage(&mut self, ui: &mut egui::Ui, list: &[Laid], reading: Option<&Reading>, meter: (i32, i32), ready: bool) -> Option<Touch> {
         let tall = 168.0 + spare() * 0.5;
-        let wide = ui.available_width();
         let Some(pic) = &self.picture else { return None };
         let end = pic.end.max(list.last().map_or(0, |c| c.to)).max(3840);
-        // The whole song fills the width at the least
-        let whole = wide / (end as f32 / 960.0);
-        let over = Rect::from_min_size(ui.cursor().min, Vec2::new(wide, tall));
-        let pinch = ui.input(|i| if i.pointer.hover_pos().is_some_and(|p| over.contains(p)) { i.zoom_delta() } else { 1.0 });
-        if pinch != 1.0 {
-            self.zoom_by(pinch, wide);
-        }
-        self.zoom = self.zoom.clamp(whole, CLOSEST.max(whole));
-        let scale = self.zoom / 960.0;
         let head = f64::from_bits(self.shared.beat.load(Ordering::Relaxed)) as f32 * 960.0;
-        let playing = std::mem::replace(&mut self.head, head) != head;
-        // Keeps up with the song as it plays
-        let at = head * scale;
-        if playing && head < end as f32 && !(self.along..self.along + wide * 0.85).contains(&at) {
-            self.along = at - 30.0;
-        }
-        self.along = self.along.clamp(0.0, (end as f32 * scale - wide).max(0.0));
-        let Some(pic) = &self.picture else { return None };
         let edge = &mut self.edge;
         let picked = &self.picked;
         let mut touch = None;
-        let shown = ui.scope(|ui| {
-            ui.style_mut().always_scroll_the_only_direction = true;
-            let from = ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..ScrollSource::ALL };
-            ScrollArea::horizontal().id_salt("stage").max_height(tall).auto_shrink(false).scroll_source(from).horizontal_scroll_offset(self.along).show(ui, |ui| {
-                let (area, _) = ui.allocate_exact_size(Vec2::new((end as f32 * scale).max(wide), tall - 12.0), Sense::hover());
-                let view = ui.clip_rect();
-                let paint = ui.painter().with_clip_rect(view.intersect(area));
-                let x = |t: i32| area.left() + t as f32 * scale;
-                let seen = |a: f32, b: f32| b >= view.left() && a <= view.right();
-                let roll = Rect::from_min_max(pos2(area.left(), area.top() + ROW + 5.0), pos2(area.right(), area.bottom() - 15.0));
+        self.view.show(ui, tall, end, Some(head), |ui, area, scale| {
+            let view = ui.clip_rect();
+            let paint = ui.painter().with_clip_rect(view.intersect(area));
+            let x = |t: i32| area.left() + t as f32 * scale;
+            let seen = |a: f32, b: f32| b >= view.left() && a <= view.right();
+            let roll = Rect::from_min_max(pos2(area.left(), area.top() + ROW + 5.0), pos2(area.right(), area.bottom() - 15.0));
 
-                let bar = (3840 * meter.0 / meter.1.max(1)).max(1);
-                // Bars are numbered as closely as there's room for
-                let each = [1, 2, 4, 8, 16, 32, 64].into_iter().find(|n| (bar * n) as f32 * scale > 34.0).unwrap_or(128);
-                let first = ((view.left() - area.left()) / scale).max(0.0) as i32 / bar;
-                for b in first.. {
-                    let x = x(b * bar);
-                    if b * bar > end || x > view.right() {
-                        break;
-                    }
-                    if b % each == 0 {
-                        paint.vline(x, roll.top()..=area.bottom(), Stroke::new(1.0, LINE));
-                        paint.text(pos2(x + 4.0, area.bottom() - 6.0), Align2::LEFT_CENTER, b + 1, FontId::proportional(11.0), SOFT);
-                    }
+            let bar = (3840 * meter.0 / meter.1.max(1)).max(1);
+            // Bars are numbered as closely as there's room for
+            let each = [1, 2, 4, 8, 16, 32, 64].into_iter().find(|n| (bar * n) as f32 * scale > 34.0).unwrap_or(128);
+            let first = ((view.left() - area.left()) / scale).max(0.0) as i32 / bar;
+            for b in first.. {
+                let x = x(b * bar);
+                if b * bar > end || x > view.right() {
+                    break;
                 }
-                let row = roll.height() / (pic.hi - pic.lo + 1).max(24) as f32;
-                let (from, to) = (((view.left() - area.left()) / scale) as i32, ((view.right() - area.left()) / scale) as i32);
-                for (colour, notes) in &pic.lanes {
-                    let start = notes.partition_point(|n| n[0] < from - pic.longest);
-                    for n in notes[start..].iter().take_while(|n| n[0] <= to) {
-                        let (a, b) = (x(n[0]), (x(n[0] + n[1]) - 1.0).max(x(n[0]) + 2.0));
-                        if !seen(a, b) {
-                            continue;
-                        }
-                        let y = roll.top() + (pic.hi - n[2]) as f32 * row;
-                        let fill = match colour {
-                            Some(i) => COLOURS[i % 6].gamma_multiply(0.5 + 0.5 * n[3] as f32 / 127.0),
-                            None => SOFT.gamma_multiply(0.45),
-                        };
-                        paint.rect_filled(Rect::from_min_max(pos2(a, y), pos2(b, y + (row - 0.5).max(3.0))), 1.0, fill);
-                    }
+                if b % each == 0 {
+                    paint.vline(x, roll.top()..=area.bottom(), Stroke::new(1.0, LINE));
+                    paint.text(pos2(x + 4.0, area.bottom() - 6.0), Align2::LEFT_CENTER, b + 1, FontId::proportional(11.0), SOFT);
                 }
-
-                // While an edge is dragged, the chords either side show where it would go
-                let mut list = std::borrow::Cow::Borrowed(list);
-                if let Some((i, at)) = *edge {
-                    laid::move_edge(list.to_mut(), i, at);
-                }
-                for (i, c) in list.iter().enumerate() {
-                    let r = Rect::from_min_max(pos2(x(c.from), area.top()), pos2((x(c.to) - 2.0).max(x(c.from) + 1.0), area.top() + ROW));
-                    if !seen(r.left(), r.right()) {
+            }
+            let row = roll.height() / (pic.hi - pic.lo + 1).max(24) as f32;
+            let (from, to) = (((view.left() - area.left()) / scale) as i32, ((view.right() - area.left()) / scale) as i32);
+            for (colour, notes) in &pic.lanes {
+                let start = notes.partition_point(|n| n[0] < from - pic.longest);
+                for n in notes[start..].iter().take_while(|n| n[0] <= to) {
+                    let (a, b) = (x(n[0]), (x(n[0] + n[1]) - 1.0).max(x(n[0]) + 2.0));
+                    if !seen(a, b) {
                         continue;
                     }
-                    let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
-                    if hit.clicked() {
-                        touch = Some(Touch::Click(i));
-                    }
-                    let fill = if picked.all.contains(&i) { RED } else if hit.hovered() { LINE } else if c.rest() { FIELD.gamma_multiply(0.4) } else { FIELD };
-                    paint.rect_filled(r, 4.0, fill);
-                    if !c.style.is_empty() {
-                        paint.hline((r.left() + 3.0)..=(r.right() - 3.0).max(r.left() + 3.0), r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
-                    }
-                    if !c.ok {
-                        paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), StrokeKind::Inside);
-                    }
-                    if r.width() > 14.0 {
-                        let ink = if !c.ok { PINK } else if c.rest() && !picked.all.contains(&i) { SOFT } else { INK };
-                        // Kept in view along with a chord that starts before it
-                        let left = r.left().max(view.left().min(r.right() - 40.0)) + if r.width() < 34.0 { 3.0 } else { 7.0 };
-                        paint.with_clip_rect(r.shrink(1.0).intersect(view)).text(pos2(left, r.center().y), Align2::LEFT_CENTER, &c.n, FontId::new(if r.width() < 34.0 { 12.0 } else { 15.0 }, FontFamily::Name("bold".into())), ink);
-                    }
-                    if r.width() < 60.0 {
-                        hit.on_hover_text(&c.n);
-                    }
+                    let y = roll.top() + (pic.hi - n[2]) as f32 * row;
+                    let fill = match colour {
+                        Some(i) => COLOURS[i % 6].gamma_multiply(0.5 + 0.5 * n[3] as f32 / 127.0),
+                        None => SOFT.gamma_multiply(0.45),
+                    };
+                    paint.rect_filled(Rect::from_min_max(pos2(a, y), pos2(b, y + (row - 0.5).max(3.0))), 1.0, fill);
                 }
-                // The edges, on top of the chords they part
-                for i in 1..list.len() {
-                    let at = x(list[i].from) - 1.0;
-                    if !ready || !seen(at - 4.0, at + 4.0) || (edge.is_none() && x(list[i].to).min(at + 40.0) - x(list[i - 1].from).max(at - 40.0) < 24.0) {
-                        continue;
-                    }
-                    let r = Rect::from_center_size(pos2(at, area.top() + ROW / 2.0), Vec2::new(8.0, ROW));
-                    let hit = ui.interact(r, ui.scope_id().with(("edge", i)), Sense::drag());
-                    if hit.hovered() || hit.dragged() {
-                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                        paint.vline(at, area.top()..=roll.bottom(), Stroke::new(1.5, INK));
-                    }
-                    if let Some(p) = hit.interact_pointer_pos().filter(|_| hit.dragged()) {
-                        let to = ((p.x - area.left()) / scale) as i32;
-                        *edge = Some((i, laid::snap(to, reading.map_or(&[], |r| &r.strikes), unit(meter) / 2)));
-                    } else if hit.drag_stopped() && let Some((i, to)) = edge.take() {
-                        touch = Some(Touch::Edge(i, to));
-                    }
+            }
+
+            // While an edge is dragged, the chords either side show where it would go
+            let mut list = std::borrow::Cow::Borrowed(list);
+            if let Some((i, at)) = *edge {
+                laid::move_edge(list.to_mut(), i, at);
+            }
+            for (i, c) in list.iter().enumerate() {
+                let r = Rect::from_min_max(pos2(x(c.from), area.top()), pos2((x(c.to) - 2.0).max(x(c.from) + 1.0), area.top() + ROW));
+                if !seen(r.left(), r.right()) {
+                    continue;
                 }
-                if head >= 0.0 && head < end as f32 {
-                    paint.vline(area.left() + head * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
+                let hit = ui.interact(r, ui.scope_id().with(("chord", i)), Sense::click());
+                if hit.clicked() {
+                    touch = Some(Touch::Click(i));
                 }
-            })
+                let fill = if picked.all.contains(&i) { RED } else if hit.hovered() { LINE } else if c.rest() { FIELD.gamma_multiply(0.4) } else { FIELD };
+                paint.rect_filled(r, 4.0, fill);
+                if !c.style.is_empty() {
+                    paint.hline((r.left() + 3.0)..=(r.right() - 3.0).max(r.left() + 3.0), r.bottom() - 3.0, Stroke::new(2.0, COLOURS[2]));
+                }
+                if !c.ok {
+                    paint.rect_stroke(r, 4.0, Stroke::new(1.5, PINK), StrokeKind::Inside);
+                }
+                if r.width() > 14.0 {
+                    let ink = if !c.ok { PINK } else if c.rest() && !picked.all.contains(&i) { SOFT } else { INK };
+                    // Kept in view along with a chord that starts before it
+                    let left = r.left().max(view.left().min(r.right() - 40.0)) + if r.width() < 34.0 { 3.0 } else { 7.0 };
+                    paint.with_clip_rect(r.shrink(1.0).intersect(view)).text(pos2(left, r.center().y), Align2::LEFT_CENTER, &c.n, FontId::new(if r.width() < 34.0 { 12.0 } else { 15.0 }, FontFamily::Name("bold".into())), ink);
+                }
+                if r.width() < 60.0 {
+                    hit.on_hover_text(&c.n);
+                }
+            }
+            // The edges, on top of the chords they part
+            for i in 1..list.len() {
+                let at = x(list[i].from) - 1.0;
+                if !ready || !seen(at - 4.0, at + 4.0) || (edge.is_none() && x(list[i].to).min(at + 40.0) - x(list[i - 1].from).max(at - 40.0) < 24.0) {
+                    continue;
+                }
+                let r = Rect::from_center_size(pos2(at, area.top() + ROW / 2.0), Vec2::new(8.0, ROW));
+                let hit = ui.interact(r, ui.scope_id().with(("edge", i)), Sense::drag());
+                if hit.hovered() || hit.dragged() {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    paint.vline(at, area.top()..=roll.bottom(), Stroke::new(1.5, INK));
+                }
+                if let Some(p) = hit.interact_pointer_pos().filter(|_| hit.dragged()) {
+                    let to = ((p.x - area.left()) / scale) as i32;
+                    *edge = Some((i, laid::snap(to, reading.map_or(&[], |r| &r.strikes), unit(meter) / 2)));
+                } else if hit.drag_stopped() && let Some((i, to)) = edge.take() {
+                    touch = Some(Touch::Edge(i, to));
+                }
+            }
+            if head >= 0.0 && head < end as f32 {
+                paint.vline(area.left() + head * scale, area.top()..=area.bottom(), Stroke::new(2.0, INK));
+            }
         });
-        self.along = shown.inner.state.clamped_offset().x;
         if !ui.input(|i| i.pointer.any_down()) {
             self.edge = None;
         }
@@ -869,7 +829,7 @@ mod tests {
         }
         /// A point in the row of chords
         fn chord(&self, tick: i32) -> Pos2 {
-            pos2(tick as f32 / 960.0 * self.page.zoom - self.page.along, self.row())
+            pos2(tick as f32 / 960.0 * self.page.view.shown - self.page.view.along, self.row())
         }
         fn row(&self) -> f32 {
             // Two rows of controls, and half of the chords' own
